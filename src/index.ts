@@ -1,10 +1,10 @@
 import { api, response } from './api/routes.ts';
-import { settings, type Env } from './config.ts';
+import { secretMatches, settings, type Env } from './config.ts';
 import { now } from './core/model.ts';
 import { InputError } from './core/validator.ts';
 import { Store } from './db/store.ts';
 import { mcp } from './mcp/server.ts';
-import { TelegramClient } from './telegram/client.ts';
+import { TelegramClient, TelegramFailure } from './telegram/client.ts';
 import { publish } from './telegram/publication.ts';
 import { webhook } from './telegram/webhook.ts';
 
@@ -16,6 +16,21 @@ export default {
       if (path === '/health' && request.method === 'GET') {
         await env.DB.prepare('SELECT id FROM resources LIMIT 1').first();
         return response({ status: 'ok', database: 'd1' });
+      }
+      if (path === '/health/telegram' && request.method === 'GET') {
+        const secret = request.headers.get('x-telegram-bot-api-secret-token');
+        if (!await secretMatches(env.TELEGRAM_WEBHOOK_SECRET, secret)) return response({ error: 'Unauthorized' }, 401);
+        if (!env.TELEGRAM_BOT_TOKEN) return response({ error: 'telegram_token_missing' }, 503);
+        try {
+          const bot = await new TelegramClient(env.TELEGRAM_BOT_TOKEN).call('getMe', {}) as { username?: string };
+          if (bot?.username?.toLowerCase() !== settings(env).username) {
+            return response({ error: 'telegram_bot_mismatch' }, 503);
+          }
+          return response({ status: 'ok', telegram: 'reachable' });
+        } catch (error) {
+          if (error instanceof TelegramFailure) return response({ error: error.reason }, 503);
+          throw error;
+        }
       }
       if (path === '/telegram/webhook') return await webhook(request, env, store);
       if (path.startsWith('/api/v1/')) return await api(request, env, store);

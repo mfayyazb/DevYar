@@ -28,7 +28,7 @@ before(async () => {
   env = { ...platform.env, ALLOWED_CHAT_IDS: String(chat), ADMIN_IDS: String(admin.id),
     TOPIC_MAPPING: json({ '3d_simulation': 20, llm_coding: 30 }), DISCUSSION_TOPIC_IDS: '1,10',
     INTERNAL_TOPIC_IDS: '9', AI_ENABLED: 'false',
-    TELEGRAM_BOT_TOKEN: 'unit-test-placeholder', TELEGRAM_WEBHOOK_SECRET: 'test-secret',
+    TELEGRAM_BOT_TOKEN: '000000:test-placeholder', TELEGRAM_WEBHOOK_SECRET: 'test-secret',
     API_READ_TOKEN: 'test-read', API_WRITE_TOKEN: 'test-write', API_ADMIN_TOKEN: 'test-admin' };
   store = new Store(env.DB);
   const schema = await readFile(new URL('../migrations/0001_library.sql', import.meta.url), 'utf8');
@@ -249,6 +249,20 @@ test('outbound Telegram and AI requests keep the Worker fetch receiver', async (
   const enhanced = await enrich(draft, { ...env, AI_ENABLED: 'true', AI_BASE_URL: 'https://ai.example/v1',
     AI_API_KEY: 'test-key', AI_MODEL: 'test-model' }, false);
   assert.equal(enhanced.summary, content);
+});
+
+test('Telegram health check authenticates requests and reports safe configuration errors', async (testContext) => {
+  const outbound = testContext.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok: true, result: { username: 'DevYar_bot' } }));
+  const probe = request('/health/telegram');
+  assert.equal((await worker.fetch(probe, env)).status, 401);
+  assert.equal(outbound.mock.callCount(), 0);
+  probe.headers.set('x-telegram-bot-api-secret-token', env.TELEGRAM_WEBHOOK_SECRET);
+  assert.deepEqual(await (await worker.fetch(probe, env)).json(), { status: 'ok', telegram: 'reachable' });
+  const invalid = await worker.fetch(probe, { ...env, TELEGRAM_BOT_TOKEN: 'TELEGRAM_BOT_TOKEN=bad' });
+  assert.equal(invalid.status, 503);
+  assert.deepEqual(await invalid.json(), { error: 'telegram_token_format' });
+  assert.equal(outbound.mock.callCount(), 1);
 });
 
 test('REST supports independent write, admin and read access, search filters, and exports', async () => {

@@ -8,15 +8,18 @@ export type Keyboard = { text: string; callback_data: string }[][];
 export class TelegramClient {
   constructor(readonly token: string, readonly fetcher = fetch) {}
   async call(method: string, args: Record<string, unknown>) {
+    const token = this.token.trim();
+    if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) throw new TelegramFailure(false, 'telegram_token_format');
     try {
-      const result = await this.fetcher.call(globalThis, `https://api.telegram.org/bot${this.token}/${method}`, {
+      const result = await this.fetcher.call(globalThis, `https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7000),
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(args),
       });
       if (result.status >= 500) throw new TelegramFailure(true, 'telegram_server_error');
-      const data = await result.json() as { ok?: boolean; result?: unknown; error_code?: number };
-      if (!data.ok) {
-        const status = data.error_code ?? result.status;
+      const data = await result.json().catch(() => null) as { ok?: boolean; result?: unknown; error_code?: number } | null;
+      if (!data?.ok) {
+        const status = data?.error_code ?? result.status;
+        if (status < 400) throw new TelegramFailure(true, 'telegram_unexpected_response');
         throw new TelegramFailure(!(status >= 400 && status < 500), `telegram_${status}`);
       }
       return data.result;
