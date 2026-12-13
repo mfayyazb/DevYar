@@ -21,7 +21,7 @@ npm run dev
 1. در داشبورد Cloudflare یک D1 Database به نام `devyar` بسازید و شناسه را در بخش `d1_databases` فایل `wrangler.jsonc` قرار دهید.
 2. پس از ورود به CLI با `npx wrangler login`، با `npm run db:remote` اسکیما را روی D1 ایجاد کنید.
 3. در Workers & Pages یک Worker به نام `devyar` به GitHub وصل کنید. ریشهٔ Build همان پوشهٔ دارای `wrangler.jsonc` و دستور Deploy برابر `npm run deploy` است.
-4. در `wrangler.jsonc` نام بات، `ALLOWED_CHAT_IDS`، `ADMIN_IDS` و شناسه‌های تاپیک در `DISCUSSION_TOPIC_IDS`، `TOPIC_MAPPING` و `INTERNAL_TOPIC_IDS` را تنظیم کنید. در گروه Forum، تاپیک General با شناسهٔ `1` شناخته می‌شود.
+4. در **Worker → Settings → Variables and Secrets**، شناسهٔ گروه در `ALLOWED_CHAT_IDS` و شناسهٔ مدیر در `ADMIN_IDS` را با نوع Text تنظیم کنید. برای تنظیم تاپیک‌های گروه از `DISCUSSION_TOPIC_IDS`، `TOPIC_MAPPING` و `INTERNAL_TOPIC_IDS` استفاده کنید. در گروه Forum، تاپیک General با شناسهٔ `1` شناخته می‌شود.
 5. در **Worker → Settings → Variables and Secrets**، توکن BotFather را در `TELEGRAM_BOT_TOKEN` و یک مقدار تصادفیِ مستقل را در `TELEGRAM_WEBHOOK_SECRET` به‌صورت Secret تنظیم کنید. برای استفاده از REST API می‌توانید توکن‌های خواندن، ثبت و مدیریت را هم از همین مسیر تنظیم کنید.
 6. پس از پاسخ موفق `/health`، برای بات آزمایشی متغیرهای محرمانه را در محیط محلی بارگذاری کنید و `npm run webhook -- set https://<worker>/telegram/webhook` را بزنید. دستور `npm run webhook -- status` وضعیت را بررسی می‌کند. برای تغییر مسیر بات عملیاتی، ابتدا زمان جابه‌جایی از polling به webhook را مشخص کنید.
 
@@ -31,4 +31,4 @@ npm run dev
 
 ## AI اختیاری
 
-حالت پیش‌فرض `AI_ENABLED=false` است. برای ارائه‌دهندهٔ سازگار با OpenAI، آدرس و مدل را با `AI_BASE_URL` و `AI_MODEL` و کلید را با Secret به نام `AI_API_KEY` تنظیم کنید.
+برای تنظیم Gemini یا ارائه‌دهندهٔ دیگری سازگار با OpenAI، آدرس و مدل را با `AI_BASE_URL` و `AI_MODEL` و کلید را با Secret به نام `AI_API_KEY` تنظیم کنید. برای خاموش کردن پردازش AI از `AI_ENABLED=false` استفاده کنید.

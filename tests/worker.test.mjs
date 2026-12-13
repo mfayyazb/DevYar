@@ -27,7 +27,8 @@ before(async () => {
   platform = await getPlatformProxy({ persist: false });
   env = { ...platform.env, ALLOWED_CHAT_IDS: String(chat), ADMIN_IDS: String(admin.id),
     TOPIC_MAPPING: json({ '3d_simulation': 20, llm_coding: 30 }), DISCUSSION_TOPIC_IDS: '1,10',
-    INTERNAL_TOPIC_IDS: '9', TELEGRAM_BOT_TOKEN: 'unit-test-placeholder', TELEGRAM_WEBHOOK_SECRET: 'test-secret',
+    INTERNAL_TOPIC_IDS: '9', AI_ENABLED: 'false',
+    TELEGRAM_BOT_TOKEN: 'unit-test-placeholder', TELEGRAM_WEBHOOK_SECRET: 'test-secret',
     API_READ_TOKEN: 'test-read', API_WRITE_TOKEN: 'test-write', API_ADMIN_TOKEN: 'test-admin' };
   store = new Store(env.DB);
   const schema = await readFile(new URL('../migrations/0001_library.sql', import.meta.url), 'utf8');

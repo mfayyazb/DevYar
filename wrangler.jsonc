@@ -3,6 +3,7 @@
   "name": "devyar",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-13",
+  "keep_vars": true,
   "d1_databases": [{
     "binding": "DB",
     "database_name": "devyar",
@@ -11,12 +12,11 @@
   "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
     "BOT_USERNAME": "DevYar_bot",
-    "ALLOWED_CHAT_IDS": "",
-    "ADMIN_IDS": "",
     "TOPIC_MAPPING": "{}",
-    "DISCUSSION_TOPIC_IDS": "",
-    "INTERNAL_TOPIC_IDS": "",
+    "DISCUSSION_TOPIC_IDS": "1",
     "MESSAGE_RETENTION_DAYS": "30",
-    "AI_ENABLED": "false"
+    "AI_ENABLED": "true",
+    "AI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "AI_MODEL": "gemini-3.1-flash-lite"
   }
 }
