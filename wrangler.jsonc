@@ -6,7 +6,7 @@
   "d1_databases": [{
     "binding": "DB",
     "database_name": "devyar",
-    "database_id": "00000000-0000-0000-0000-000000000000"
+    "database_id": "0511dce5-55b8-403c-a21a-17b9a5bcad77"
   }],
   "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
