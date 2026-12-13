@@ -1,0 +1,97 @@
+import { clipped, type Attachment, type Category, type ContextPart, type Draft, type Message, type Resource } from './model.ts';
+import { extract, linkKey } from './extractor.ts';
+import type { Store } from '../db/store.ts';
+import type { Settings } from '../config.ts';
+
+type Context = {
+  root: number; topic: number; chat: number; complete: boolean;
+  rows: Message[]; previous: Resource | null;
+};
+
+export async function buildContext(store: Store, chat: number, topic: number, start: number, config: Settings): Promise<Context> {
+  const chain = await store.ancestors(chat, topic, start, config.maxMessages);
+  const tail = chain.findLast((item) => !item.metadata.service);
+  const earlier = await store.previousContext(chat, topic, [start, ...chain.filter((item) => !item.metadata.service).map((item) => item.message_id)]);
+  const root = earlier?.metadata.telegram?.root_id ?? tail?.message_id ?? start;
+  const isMissing = !tail || tail.metadata.snapshot ||
+    (tail.reply_to_id !== null && !chain.some((row) => row.message_id === tail?.reply_to_id));
+  const rootExists = chain.some((row) => row.message_id === root && !row.metadata.snapshot);
+  let complete = !isMissing && rootExists;
+  const remaining = await store.descendants(chat, topic, root, config.maxMessages + 1);
+  const rows = new Map<number, Message>();
+  for (const row of [...remaining, ...chain]) {
+    if (row.metadata.command || row.metadata.service) continue;
+    rows.set(row.message_id, row);
+    if (row.metadata.snapshot) complete = false;
+  }
+  if (rows.size > config.maxMessages) complete = false;
+  return { root, topic, chat, complete, rows: [...rows.values()].sort((a, b) => a.created_at - b.created_at || a.message_id - b.message_id), previous: earlier };
+}
+
+export function contextDraft(context: Context, commandId: number, config: Settings, explicit?: Category): Draft | null {
+  const base = context.previous?.pending_update ?? context.previous;
+  const baseMeta = base?.metadata.telegram;
+  const oldParts = baseMeta?.parts ?? [];
+  const content = base?.content ?? '';
+  const parts = new Map<number, { part: ContextPart; text: string }>();
+  for (const part of oldParts) parts.set(part.id, { part, text: content.slice(part.start, part.end) });
+  let remaining = config.maxChars - content.length;
+  let complete = context.complete;
+  const accepted: Message[] = [];
+  for (const row of context.rows) {
+    const old = parts.get(row.message_id);
+    const available = remaining + (old?.text.length ?? 0);
+    const separator = !old && parts.size ? 2 : 0;
+    if ((!old && parts.size >= config.maxMessages) || available < separator ||
+        (old && row.text.length > available && !row.text.startsWith(old.text))) {
+      complete = false;
+      continue;
+    }
+    const text = clipped(row.text, Math.max(0, available - separator));
+    if (text.length < row.text.length) complete = false;
+    remaining = available - separator - text.length;
+    parts.set(row.message_id, { part: {
+      id: row.message_id, date: row.created_at, parent: row.reply_to_id ?? old?.part.parent ?? null,
+      sender: row.sender_name, start: 0, end: 0,
+    }, text });
+    accepted.push({ ...row, text });
+  }
+  const ordered = [...parts.values()].sort((a, b) => a.part.date - b.part.date || a.part.id - b.part.id);
+  let combined = '';
+  for (const entry of ordered) {
+    if (combined) combined += '\n\n';
+    entry.part.start = combined.length;
+    combined += entry.text;
+    entry.part.end = combined.length;
+  }
+  const attachmentsById = new Map<string, Attachment>();
+  for (const item of base?.metadata.attachments ?? []) attachmentsById.set(item.file_unique_id ?? item.file_id, item);
+  for (const row of accepted) for (const item of row.metadata.attachments ?? []) {
+    const key = item.file_unique_id ?? item.file_id;
+    if (!attachmentsById.has(key) && attachmentsById.size >= 24) { complete = false; continue; }
+    attachmentsById.set(key, { ...item, message_id: row.message_id });
+  }
+  const attachments = [...attachmentsById.values()];
+  if (!combined.trim() && !attachments.length) return null;
+  const snapshot = ordered.map(({ part, text }) => ({
+    text, metadata: accepted.find((message) => message.message_id === part.id)?.metadata ?? {},
+  }));
+  const category = [...config.topics].find(([, id]) => id === context.topic)?.[0];
+  const fields = extract(snapshot, combined, attachments, explicit, category);
+  const newLinks = new Map(fields.links.map((link) => [linkKey(link.url), link]));
+  for (const link of base?.links ?? []) if (!newLinks.has(linkKey(link.url)) && newLinks.size < 40) newLinks.set(linkKey(link.url), link);
+  return { ...fields,
+    title: base?.title ?? fields.title,
+    summary: base?.summary ?? fields.summary,
+    category: explicit ?? (base?.category !== 'other' ? base?.category : undefined) ?? fields.category,
+    kind: base?.kind && base.kind !== 'unknown' ? base.kind : fields.kind,
+    topics: [...new Set([...(base?.topics ?? []), ...fields.topics])].slice(0, 30),
+    links: [...newLinks.values()],
+    source_message_ids: ordered.map(({ part }) => part.id),
+    metadata: { attachments, telegram: {
+      chat_id: context.chat, topic_id: context.topic, root_id: context.root,
+      parts: ordered.map(({ part }) => part), context_complete: complete, notice_command_id: commandId,
+      protected: Boolean(baseMeta?.protected || accepted.some((row) => row.metadata.protected)),
+    } },
+  };
+}

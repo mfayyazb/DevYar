@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "devyar",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-13",
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "devyar",
+    "database_id": "00000000-0000-0000-0000-000000000000"
+  }],
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "vars": {
+    "BOT_USERNAME": "DevYar_bot",
+    "ALLOWED_CHAT_IDS": "",
+    "ADMIN_IDS": "",
+    "TOPIC_MAPPING": "{}",
+    "DISCUSSION_TOPIC_IDS": "",
+    "INTERNAL_TOPIC_IDS": "",
+    "MESSAGE_RETENTION_DAYS": "30",
+    "AI_ENABLED": "false"
+  }
+}

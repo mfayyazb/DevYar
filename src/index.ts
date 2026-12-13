@@ -1,0 +1,40 @@
+import { api, response } from './api/routes.ts';
+import { settings, type Env } from './config.ts';
+import { now } from './core/model.ts';
+import { InputError } from './core/validator.ts';
+import { Store } from './db/store.ts';
+import { mcp } from './mcp/server.ts';
+import { TelegramClient } from './telegram/client.ts';
+import { publish } from './telegram/publication.ts';
+import { webhook } from './telegram/webhook.ts';
+
+export default {
+  async fetch(request: Request, env: Env) {
+    const path = new URL(request.url).pathname;
+    const store = new Store(env.DB);
+    try {
+      if (path === '/health' && request.method === 'GET') {
+        await env.DB.prepare('SELECT id FROM resources LIMIT 1').first();
+        return response({ status: 'ok', database: 'd1' });
+      }
+      if (path === '/telegram/webhook') return await webhook(request, env, store);
+      if (path.startsWith('/api/v1/')) return await api(request, env, store);
+      if (path === '/mcp') return await mcp(request, env, store);
+      return response({ error: 'Not found' }, 404);
+    } catch (error) {
+      if (error instanceof InputError) return response({ error: error.message }, error.status);
+      // Avoid recording request bodies, secrets, SQL values or upstream URLs.
+      console.error('DevYar request failed', path.startsWith('/api/v1/') ? 'api' : path);
+      return response({ error: 'Service unavailable' }, 503);
+    }
+  },
+  async scheduled(_event: ScheduledController, env: Env) {
+    const config = settings(env);
+    const store = new Store(env.DB);
+    const time = now();
+    await store.expire(time - config.retention);
+    if (!env.TELEGRAM_BOT_TOKEN) return;
+    const client = new TelegramClient(env.TELEGRAM_BOT_TOKEN);
+    for (const job of await store.publicationJobs(time - 120, 4)) await publish(store, job, client, config);
+  },
+} satisfies ExportedHandler<Env>;

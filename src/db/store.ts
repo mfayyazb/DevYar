@@ -1,0 +1,172 @@
+import { now, type Draft, type Message, type MessageMeta, type Publication, type Resource } from '../core/model.ts';
+
+type JsonColumns = 'topics' | 'links' | 'source_message_ids' | 'metadata' | 'pending_update';
+export type ResourceRow = Omit<Resource, JsonColumns> & Record<JsonColumns, string | null>;
+type MessageRow = Omit<Message, 'metadata'> & { metadata: string };
+const encode = JSON.stringify;
+const parse = <T>(value: string | null, fallback: T): T => value === null ? fallback : JSON.parse(value);
+export const readMessage = (row: MessageRow): Message => ({ ...row, metadata: parse<MessageMeta>(row.metadata, {}) });
+export const readResource = (row: ResourceRow): Resource => ({
+  ...row, topics: parse(row.topics, []), links: parse(row.links, []), metadata: parse(row.metadata, {}),
+  source_message_ids: parse(row.source_message_ids, []), pending_update: parse(row.pending_update, null),
+});
+
+const contentColumns = 'title = ?, content = ?, summary = ?, kind = ?, category = ?, topics = ?, links = ?, source_message_ids = ?, metadata = ?';
+const reviewColumns = contentColumns.replace('metadata = ?', `metadata = json_patch(?, CASE
+  WHEN json_extract(metadata, '$.telegram.publication') IS NULL THEN '{}'
+  ELSE json_object('telegram', json_object('publication', json_extract(metadata, '$.telegram.publication'))) END)`);
+const draftValues = (draft: Draft) => [
+  draft.title, draft.content, draft.summary, draft.kind, draft.category,
+  encode(draft.topics), encode(draft.links), encode(draft.source_message_ids), encode(draft.metadata),
+];
+
+export class Store {
+  constructor(readonly db: D1Database) {}
+
+  async resource(id: string) {
+    const row = await this.db.prepare('SELECT * FROM resources WHERE id = ?').bind(id).first<ResourceRow>();
+    return row && readResource(row);
+  }
+
+  async source(ref: string) {
+    const row = await this.db.prepare('SELECT * FROM resources WHERE source_ref = ?').bind(ref).first<ResourceRow>();
+    return row && readResource(row);
+  }
+
+  async telegramResource(chat: number, message: number) {
+    const row = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram'
+      AND json_extract(metadata, '$.telegram.chat_id') = ?
+      AND (json_extract(metadata, '$.telegram.publication.message_id') = ?
+        OR json_extract(metadata, '$.telegram.publication.info_message_id') = ?) LIMIT 1`)
+      .bind(chat, message, message).first<ResourceRow>();
+    return row && readResource(row);
+  }
+
+  async previousContext(chat: number, topic: number, ids: number[]) {
+    const row = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram'
+      AND json_extract(metadata, '$.telegram.chat_id') = ? AND json_extract(metadata, '$.telegram.topic_id') = ?
+      AND EXISTS (SELECT 1 FROM json_each(resources.source_message_ids) ids
+        JOIN json_each(?) incoming ON incoming.value = ids.value)
+      ORDER BY created_at, id LIMIT 1`).bind(chat, topic, encode(ids)).first<ResourceRow>();
+    return row && readResource(row);
+  }
+
+  async insert(draft: Draft, input: Pick<Resource, 'source' | 'source_ref' | 'submitted_by' | 'visibility'>) {
+    const id = crypto.randomUUID();
+    const time = now();
+    await this.db.prepare(`INSERT INTO resources
+      (id,title,content,summary,kind,category,topics,links,source_message_ids,metadata,
+       source,source_ref,submitted_by,visibility,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_ref) DO NOTHING`)
+      .bind(id, ...draftValues(draft), input.source, input.source_ref, input.submitted_by, input.visibility, time, time).run();
+    const resource = await this.source(input.source_ref);
+    if (!resource) throw new Error('Resource was not saved');
+    return { resource, inserted: resource.id === id };
+  }
+
+  async stage(resource: Resource, draft: Draft) {
+    // Delivery state belongs to the current approved snapshot.
+    const time = now();
+    const query = resource.status === 'approved'
+      ? 'UPDATE resources SET pending_update = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?'
+      : `UPDATE resources SET ${contentColumns}, updated_at = ?, revision = revision + 1,
+         status = 'pending', reviewed_at = NULL, reviewed_by = NULL WHERE id = ? AND revision = ?`;
+    const values = resource.status === 'approved' ? [encode(draft)] : draftValues(draft);
+    const result = await this.db.prepare(query).bind(...values, time, resource.id, resource.revision).run();
+    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+  }
+
+  async review(resource: Resource, reviewer: string, decision: 'approve' | 'reject', publication?: Publication) {
+    if (resource.status !== 'pending' && !resource.pending_update) return null;
+    const draft: Draft = resource.pending_update ?? resource;
+    const telegram = draft.metadata.telegram;
+    const published = resource.metadata.telegram?.publication;
+    const metadata = telegram ? {
+      ...draft.metadata, telegram: { ...telegram, publication: published ?? publication },
+    } : draft.metadata;
+    const time = now();
+    const keep = resource.status === 'approved' && decision === 'reject';
+    const fields = decision === 'approve' ? `${reviewColumns},` : '';
+    const reviewFields = keep ? '' : 'reviewed_by = ?, reviewed_at = ?,';
+    const values = decision === 'approve' ? draftValues({ ...draft, metadata }) : [];
+    const status = decision === 'approve' || keep ? 'approved' : 'rejected';
+    const result = await this.db.prepare(`UPDATE resources SET ${fields} ${reviewFields}
+      status = ?, pending_update = NULL, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`)
+      .bind(...values, ...(keep ? [] : [reviewer, time]), status, time, resource.id, resource.revision).run();
+    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+  }
+
+  messageStatement(message: Message) {
+    return this.db.prepare(`INSERT INTO messages
+      (chat_id,message_id,topic_id,reply_to_id,sender_id,sender_name,text,metadata,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(chat_id,message_id) DO UPDATE SET topic_id=excluded.topic_id,
+        reply_to_id=excluded.reply_to_id, sender_id=excluded.sender_id, sender_name=excluded.sender_name,
+        text=excluded.text, metadata=json_patch(excluded.metadata, json_object('preview_claimed',
+          json_extract(messages.metadata, '$.preview_claimed'))), updated_at=excluded.updated_at
+      WHERE coalesce(json_extract(excluded.metadata,'$.snapshot'), 0) = 0 AND
+        (coalesce(json_extract(messages.metadata,'$.snapshot'), 0) = 1 OR messages.updated_at < excluded.updated_at)`)
+      .bind(message.chat_id, message.message_id, message.topic_id, message.reply_to_id, message.sender_id,
+        message.sender_name, message.text, encode(message.metadata), message.created_at, message.updated_at);
+  }
+
+  async message(chat: number, id: number) {
+    const row = await this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND message_id = ?')
+      .bind(chat, id).first<MessageRow>();
+    return row && readMessage(row);
+  }
+
+  async descendants(chat: number, topic: number, root: number, limit: number) {
+    const { results } = await this.db.prepare(`WITH RECURSIVE tree(id) AS (
+      SELECT ? UNION SELECT m.message_id FROM tree
+      JOIN messages m ON m.chat_id = ? AND m.topic_id = ? AND m.reply_to_id = tree.id
+      WHERE m.message_id > m.reply_to_id AND coalesce(json_extract(m.metadata, '$.service'), 0) = 0
+      ORDER BY 1 LIMIT ?
+    ) SELECT messages.* FROM tree JOIN messages ON messages.chat_id = ? AND messages.message_id = tree.id
+      AND messages.topic_id = ? ORDER BY created_at, message_id`)
+      .bind(root, chat, topic, limit, chat, topic).all<MessageRow>();
+    return results.map(readMessage);
+  }
+
+  async claimPreview(chat: number, message: number) {
+    const result = await this.db.prepare(`UPDATE messages SET metadata = json_set(metadata, '$.preview_claimed', json('true'))
+      WHERE chat_id = ? AND message_id = ? AND json_extract(metadata, '$.preview_claimed') IS NULL`)
+      .bind(chat, message).run();
+    return result.meta.changes === 1;
+  }
+
+  async ancestors(chat: number, topic: number, start: number, limit: number) {
+    const { results } = await this.db.prepare(`WITH RECURSIVE chain(id,depth) AS (
+      SELECT ?, 0 UNION ALL SELECT m.reply_to_id, depth + 1 FROM chain
+      JOIN messages m ON m.chat_id = ? AND m.topic_id = ? AND m.message_id = chain.id
+      WHERE m.reply_to_id < m.message_id AND depth < ?
+        AND coalesce(json_extract(m.metadata, '$.service'), 0) = 0
+    ) SELECT messages.* FROM chain JOIN messages ON messages.chat_id = ? AND messages.message_id = chain.id
+       AND messages.topic_id = ? ORDER BY depth`).bind(start, chat, topic, limit, chat, topic).all<MessageRow>();
+    return results.map(readMessage);
+  }
+
+  async expire(cutoff: number) {
+    await this.db.prepare(`DELETE FROM messages WHERE (chat_id,message_id) IN
+      (SELECT chat_id,message_id FROM messages WHERE created_at < ? ORDER BY created_at LIMIT 5000)`).bind(cutoff).run();
+  }
+
+  async publication(resource: Resource, next: Publication) {
+    const previous = resource.metadata.telegram?.publication;
+    if (!previous) return null;
+    const result = await this.db.prepare(`UPDATE resources SET metadata = json_set(metadata, '$.telegram.publication', json(?))
+      WHERE id = ? AND status = 'approved'
+        AND json_extract(metadata, '$.telegram.publication') = json(?)`)
+      .bind(encode(next), resource.id, encode(previous)).run();
+    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+  }
+
+  async publicationJobs(cutoff: number, limit: number) {
+    const { results } = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram' AND status = 'approved'
+      AND visibility = 'shared' AND (json_extract(metadata, '$.telegram.publication.status') = 'queued'
+      OR (json_extract(metadata, '$.telegram.publication.status') = 'sending'
+        AND json_extract(metadata, '$.telegram.publication.claimed_at') < ?)) ORDER BY created_at LIMIT ?`)
+      .bind(cutoff, limit).all<ResourceRow>();
+    return results.map(readResource);
+  }
+}
