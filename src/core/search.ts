@@ -1,14 +1,14 @@
 import { boundedInt } from '../config.ts';
 import { readResource, type Store, type ResourceRow } from '../db/store.ts';
 import { normalize, searchAliases, topicName } from './extractor.ts';
-import { isCategory, isKind, type Resource } from './model.ts';
+import { isCategory, isKind, resourceCategories, type Resource } from './model.ts';
 import { InputError } from './validator.ts';
 
 const shared = "status = 'approved' AND visibility = 'shared'";
 export const isShared = (resource: Resource) => resource.status === 'approved' && resource.visibility === 'shared';
 export function sharedView(resource: Resource) {
   const { id, title, content, summary, category, kind, topics, links, source, created_at, updated_at } = resource;
-  return { id, title, content, summary, category, kind, topics, links, source, created_at, updated_at,
+  return { id, title, content, summary, category, categories: resourceCategories(resource), kind, topics, links, source, created_at, updated_at,
     attachments: resource.metadata.attachments?.map(({ type, file_name, mime_type, file_size }) =>
       ({ type, file_name, mime_type, file_size })) ?? [] };
 }
@@ -24,8 +24,14 @@ export async function search(store: Store, params: URLSearchParams) {
   const topics = [...new Set(params.getAll('topics').flatMap((value) => value.split(',')).map(topicName).filter(Boolean))].slice(0, 20);
   const where: string[] = [shared];
   const args: (string | number)[] = [];
-  for (const [column, value] of [['category', category], ['kind', kind]]) {
-    if (value) { where.push(`${column} = ?`); args.push(value); }
+  if (category) {
+    where.push(`(category = ? OR EXISTS
+      (SELECT 1 FROM json_each(resources.metadata, '$.secondary_categories') WHERE value = ?))`);
+    args.push(category, category);
+  }
+  if (kind) {
+    where.push('kind = ?');
+    args.push(kind);
   }
   for (const [flag, type] of [['has_repository', 'repository'], ['has_website', 'website']]) {
     const value = params.get(flag);

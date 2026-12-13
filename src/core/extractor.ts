@@ -109,8 +109,8 @@ export function extractLinks(messages: Pick<Message, 'text' | 'metadata'>[]) {
 
 const categoryWords: [Category, RegExp][] = [
   ['3d_simulation', /\b(?:three\.?js|webgpu|blender|3d|simulation)\b|سه بعدی|شبیه سازی/],
-  ['video_audio', /\b(?:video|audio|ffmpeg|tts)\b|ویدیو|صدا|پادکست/],
-  ['image_design', /\b(?:image|icon|design|figma|ui)\b|تصویر|آیکون|طراحی/],
+  ['video_audio', /\b(?:video|audio|ffmpeg|tts)\b|ویدیو|پادکست|(?:تولید|ویرایش|پردازش|تبدیل|پخش) صدا/],
+  ['image_design', /\b(?:image|icon|design|figma|ui|excalidraw|diagram|drawing)\b|تصویر|آیکون|طراحی|نقاشی|دیاگرام/],
   ['tools_infrastructure', /\b(?:docker|cloudflare|database|kubernetes|deploy|infrastructure)\b|دیتابیس|زیرساخت/],
   ['llm_coding', /\b(?:mcp|llm|codex|claude|github copilot|skill|prompt|coding|model)\b|پرامپت|کدنویسی|هوش مصنوعی|مدل/],
 ];
@@ -145,15 +145,23 @@ function classifyKind(text: string, links: Link[], attachments: Attachment[]): K
 }
 
 export function extract(messages: Pick<Message, 'text' | 'metadata'>[], content: string, attachments: Attachment[],
-  explicit?: Category, topic?: Category): Fields {
+  explicit?: Category, topic?: Category): Fields & { secondaryCategories: Category[] } {
   const links = extractLinks(messages);
   const first = messages[0]?.text.trim().split(/\r?\n/, 1)[0].replace(/^#+\s+/, '').trim();
   const input = normalize(content);
   const named = /(?:به اسم|به نام|called)\s+([A-Za-z][A-Za-z0-9 ._+-]{1,75}?)(?=[؛:،!\n]|\s+(?:که|است|was|is)\b|$)/i.exec(content)?.[1]?.trim();
   const title = named || (first && !httpUrl(first) ? first : links[0]?.label || first) ||
     attachments[0]?.file_name || (attachments.length ? 'پیوست تلگرام' : 'منبع بدون عنوان');
-  const category = explicit ?? topic ?? categoryTag(content) ?? categoryWords.find(([, rule]) => rule.test(input))?.[0] ?? 'other';
+  const kind = classifyKind(input, links.map(({ link }) => link), attachments);
+  const inferred = categoryWords.filter(([, rule]) => rule.test(input)).map(([key]) => key);
+  const tagged = categoryTag(content);
+  const primary = kind === 'mcp' || kind === 'skill' || kind === 'prompt' ? 'llm_coding' : inferred[0];
+  const category = explicit ?? topic ?? tagged ?? primary ?? 'other';
+  const secondaryCategories = [...new Set([tagged, ...inferred])].filter(
+    (key): key is Category => Boolean(key && key !== category),
+  );
+  const topics = topicsFromText(content);
+  if (kind === 'mcp' && !topics.includes('mcp')) topics.unshift('mcp');
   return { title: clipped(title, 160), content, summary: null, category,
-    kind: classifyKind(input, links.map(({ link }) => link), attachments),
-    topics: topicsFromText(content), links: links.map(({ link }) => link) };
+    secondaryCategories, kind, topics: topics.slice(0, 30), links: links.map(({ link }) => link) };
 }

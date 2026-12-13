@@ -32,6 +32,7 @@ export type Publication = {
 };
 export type ResourceMeta = {
   attachments?: Attachment[];
+  secondary_categories?: Category[];
   telegram?: { chat_id: number; root_id: number; topic_id: number; context_complete: boolean;
     parts: ContextPart[]; protected?: boolean; notice_command_id?: number; publication?: Publication };
 };
@@ -44,6 +45,10 @@ export type Resource = Draft & {
 };
 export const now = () => Math.floor(Date.now() / 1000);
 export const isCategory = (value: unknown): value is Category => typeof value === 'string' && Object.hasOwn(categories, value);
+export function resourceCategories(draft: Pick<Draft, 'category' | 'metadata'>): Category[] {
+  const values = [draft.category, ...(draft.metadata.secondary_categories ?? [])];
+  return [...new Set(values.filter((value) => value !== 'other'))];
+}
 export const isKind = (value: unknown): value is Kind => kinds.includes(value as Kind);
 export const isLinkType = (value: unknown): value is Link['type'] => linkTypes.includes(value as Link['type']);
 export const isId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value !== 0;

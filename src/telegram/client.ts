@@ -16,10 +16,15 @@ export class TelegramClient {
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(args),
       });
       if (result.status >= 500) throw new TelegramFailure(true, 'telegram_server_error');
-      const data = await result.json().catch(() => null) as { ok?: boolean; result?: unknown; error_code?: number } | null;
+      const data = await result.json().catch(() => null) as {
+        ok?: boolean; result?: unknown; error_code?: number; description?: string;
+      } | null;
       if (!data?.ok) {
         const status = data?.error_code ?? result.status;
         if (status < 400) throw new TelegramFailure(true, 'telegram_unexpected_response');
+        if (status === 400 && data?.description?.includes('message is not modified')) {
+          throw new TelegramFailure(false, 'telegram_message_not_modified');
+        }
         throw new TelegramFailure(!(status >= 400 && status < 500), `telegram_${status}`);
       }
       return data.result;
@@ -35,6 +40,16 @@ export class TelegramClient {
       ...(keyboard?.length ? { reply_markup: { inline_keyboard: keyboard } } : {}),
       link_preview_options: { is_disabled: true },
     });
+  }
+  async editText(chat: number, messageId: number, text: string, keyboard: Keyboard) {
+    try {
+      await this.call('editMessageText', {
+        chat_id: chat, message_id: messageId, text, reply_markup: { inline_keyboard: keyboard },
+        link_preview_options: { is_disabled: true },
+      });
+    } catch (error) {
+      if (!(error instanceof TelegramFailure) || error.reason !== 'telegram_message_not_modified') throw error;
+    }
   }
   async answer(id: string, text: string) {
     await this.call('answerCallbackQuery', { callback_query_id: id, text }).catch(() => undefined);

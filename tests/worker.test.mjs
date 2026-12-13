@@ -201,6 +201,45 @@ test('same-topic publication skips the forward and stale callbacks stay inactive
   assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 0);
 });
 
+test('Telegram edits the same preview for multiple categories, a primary category, a kind, tags and approval', async () => {
+  const root = wire(271, 10, 'این MCP در Excalidraw نقاشی می‌کند، با صدای مداد.');
+  await message(root);
+  await message(reply(272, root, '@DevYar_bot'));
+  let resource = await draftBy(271);
+  assert.equal(resource.kind, 'mcp');
+  assert.equal(resource.category, 'llm_coding');
+  assert.deepEqual(resource.metadata.secondary_categories, ['image_design']);
+  assert.deepEqual(resource.topics, ['mcp']);
+  await review(resource, 'c');
+  await review(resource, 'c2');
+  resource = await draftBy(271);
+  assert.deepEqual(resource.metadata.secondary_categories, ['image_design', 'video_audio']);
+  await review(resource, 'p3');
+  resource = await draftBy(271);
+  assert.equal(resource.category, 'image_design');
+  assert.deepEqual(resource.metadata.secondary_categories, ['llm_coding', 'video_audio']);
+  await review(resource, 'k');
+  await review(resource, 'k1');
+  resource = await draftBy(271);
+  assert.equal(resource.kind, 'tool');
+  await review(resource, 't');
+  const edits = () => calls.filter(({ method }) => method === 'editMessageText');
+  const original = wire(899, 10, edits().at(-1).args.text, {
+    from: { id: 888, is_bot: true, username: 'DevYar_bot', first_name: 'DevYar' },
+  });
+  await message(wire(915, 10, '/tags Excalidraw، رسم دیاگرام, MCP', { from: admin, reply_to_message: original }));
+  resource = await draftBy(271);
+  assert.deepEqual(resource.topics, ['excalidraw', 'رسم-دیاگرام', 'mcp']);
+  await review(resource, 'b');
+  assert.equal((await draftBy(271)).status, 'approved');
+  assert.equal(calls.filter(({ method }) => method === 'sendMessage').length, 1);
+  assert.ok(edits().length >= 7);
+  assert.ok(edits().every(({ args }) => args.message_id === 899));
+  assert.deepEqual(edits().at(-1).args.reply_markup.inline_keyboard, []);
+  const search = await callWorker('/api/v1/search?category=llm_coding&topics=excalidraw', 'GET', env.API_READ_TOKEN);
+  assert.deepEqual((await search.json()).items[0].categories, ['image_design', 'llm_coding', 'video_audio']);
+});
+
 test('expires temporary messages and keeps approved internal content out of the shared API', async () => {
   const root = wire(301, 9, 'محتوای محرمانهٔ تیم');
   await message(root);

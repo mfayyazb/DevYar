@@ -1,7 +1,7 @@
 import { clipped, isId, positiveId, type Attachment, type Entity, type Message } from '../core/model.ts';
 import type { Settings } from '../config.ts';
 
-type User = { id: number; is_bot?: boolean; first_name?: string; last_name?: string };
+type User = { id: number; is_bot?: boolean; username?: string; first_name?: string; last_name?: string };
 type Chat = { id: number; type: string; is_forum?: boolean; title?: string };
 type Media = Omit<Attachment, 'type' | 'message_id'>;
 export type TelegramMessage = {

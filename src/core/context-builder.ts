@@ -1,4 +1,4 @@
-import { clipped, type Attachment, type Category, type ContextPart, type Draft, type Message, type Resource } from './model.ts';
+import { clipped, resourceCategories, type Attachment, type Category, type ContextPart, type Draft, type Message, type Resource } from './model.ts';
 import { extract, linkKey } from './extractor.ts';
 import type { Store } from '../db/store.ts';
 import type { Settings } from '../config.ts';
@@ -77,18 +77,21 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     text, metadata: accepted.find((message) => message.message_id === part.id)?.metadata ?? {},
   }));
   const category = [...config.topics].find(([, id]) => id === context.topic)?.[0];
-  const fields = extract(snapshot, combined, attachments, explicit, category);
+  const { secondaryCategories, ...fields } = extract(snapshot, combined, attachments, explicit, category);
+  const primary = explicit ?? base?.category ?? fields.category;
+  const extraCategories = (base ? resourceCategories(base) : [fields.category, ...secondaryCategories])
+    .filter((key) => key !== 'other' && key !== primary);
   const newLinks = new Map(fields.links.map((link) => [linkKey(link.url), link]));
   for (const link of base?.links ?? []) if (!newLinks.has(linkKey(link.url)) && newLinks.size < 40) newLinks.set(linkKey(link.url), link);
   return { ...fields,
     title: base?.title ?? fields.title,
     summary: base?.summary ?? fields.summary,
-    category: explicit ?? (base?.category !== 'other' ? base?.category : undefined) ?? fields.category,
+    category: primary,
     kind: base?.kind && base.kind !== 'unknown' ? base.kind : fields.kind,
     topics: [...new Set([...(base?.topics ?? []), ...fields.topics])].slice(0, 30),
     links: [...newLinks.values()],
     source_message_ids: ordered.map(({ part }) => part.id),
-    metadata: { attachments, telegram: {
+    metadata: { attachments, secondary_categories: extraCategories.length ? extraCategories : undefined, telegram: {
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
       parts: ordered.map(({ part }) => part), context_complete: complete, notice_command_id: commandId,
       protected: Boolean(baseMeta?.protected || accepted.some((row) => row.metadata.protected)),
