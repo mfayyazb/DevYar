@@ -3,6 +3,7 @@
   "name": "devyar",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-13",
+  "compatibility_flags": ["fetch_redirect_error"],
   "keep_vars": true,
   "d1_databases": [{
     "binding": "DB",
