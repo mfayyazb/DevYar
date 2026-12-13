@@ -235,6 +235,22 @@ test('AI is optional, respects internal scope and falls back on timeout or inval
   assert.equal(await enrich(draft, enabled, false, { suggest: async () => ({ kind: 'invalid' }) }), draft);
 });
 
+test('outbound Telegram and AI requests keep the Worker fetch receiver', async (testContext) => {
+  testContext.mock.method(globalThis, 'fetch', async function (url, init) {
+    assert.equal(this, globalThis);
+    if (new URL(url).hostname === 'api.telegram.org') return fixture(url, init);
+    return Response.json({ choices: [{ message: { content: json({ summary: 'ابزار تیم' }) } }] });
+  });
+  const client = new TelegramClient(env.TELEGRAM_BOT_TOKEN);
+  const sent = await client.send(chat, 1, 'پیش‌نمایش');
+  assert.equal(sent.message_id, 900);
+  const content = 'ابزار تیم';
+  const draft = { ...extract([{ text: content, metadata: {} }], content, []), metadata: {}, source_message_ids: [] };
+  const enhanced = await enrich(draft, { ...env, AI_ENABLED: 'true', AI_BASE_URL: 'https://ai.example/v1',
+    AI_API_KEY: 'test-key', AI_MODEL: 'test-model' }, false);
+  assert.equal(enhanced.summary, content);
+});
+
 test('REST supports independent write, admin and read access, search filters, and exports', async () => {
   const data = { content: 'كتابخانهٔ Three.js و React\nhttps://github.com/demo/project', visibility: 'shared',
     kind: 'library', category: '3d_simulation', summary: 'رندر سه‌بعدی' };

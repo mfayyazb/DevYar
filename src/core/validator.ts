@@ -8,8 +8,8 @@ export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InputError('Expected a JSON object');
   return value as Record<string, unknown>;
 }
-export async function jsonObject(request: Request, byteLimit = 200000) {
-  const reader = request.body?.getReader();
+export async function jsonObject(input: Request | Response, byteLimit = 200000) {
+  const reader = input.body?.getReader();
   if (!reader) throw new InputError('Missing JSON body');
   let size = 0;
   let text = '';

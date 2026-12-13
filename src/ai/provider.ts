@@ -13,7 +13,7 @@ class OpenAICompatible implements AIProvider {
   async suggest(input: SuggestionRequest) {
     const url = new URL(this.base.href);
     url.pathname = url.pathname.replace(/\/$/, '') + '/chat/completions';
-    const result = await this.fetcher(url, {
+    const result = await this.fetcher.call(globalThis, url, {
       method: 'POST', redirect: 'error',
       signal: AbortSignal.timeout(boundedInt(this.env.AI_TIMEOUT_MS, 2500, 100, 8000)),
       headers: { authorization: `Bearer ${this.env.AI_API_KEY}`, 'content-type': 'application/json' },
@@ -28,7 +28,7 @@ class OpenAICompatible implements AIProvider {
       }),
     });
     if (!result.ok) throw new Error('AI request failed');
-    const document = await jsonObject(new Request('https://localhost', { method: 'POST', body: result.body }), 24000);
+    const document = await jsonObject(result, 24000);
     const choices = document.choices;
     if (!Array.isArray(choices) || !choices.length) throw new Error('Missing AI suggestion');
     const content = object(object(choices[0]).message).content;

@@ -9,7 +9,7 @@ export class TelegramClient {
   constructor(readonly token: string, readonly fetcher = fetch) {}
   async call(method: string, args: Record<string, unknown>) {
     try {
-      const result = await this.fetcher(`https://api.telegram.org/bot${this.token}/${method}`, {
+      const result = await this.fetcher.call(globalThis, `https://api.telegram.org/bot${this.token}/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7000),
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(args),
       });
