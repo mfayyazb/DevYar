@@ -2,6 +2,9 @@ import { isCategory, positiveId, type Category } from './core/model.ts';
 
 export type Env = {
   DB: D1Database;
+  ASSETS?: Fetcher;
+  PANEL_LOGIN_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> };
+  PANEL_USERNAME?: string; PANEL_PASSWORD?: string; PANEL_SESSION_KEY?: string;
   BOT_USERNAME?: string; ALLOWED_CHAT_IDS?: string; ADMIN_IDS?: string;
   TOPIC_MAPPING?: string; DISCUSSION_TOPIC_IDS?: string; INTERNAL_TOPIC_IDS?: string;
   MESSAGE_RETENTION_DAYS?: string; CONTEXT_MAX_MESSAGES?: string; CONTEXT_MAX_CHARS?: string;

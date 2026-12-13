@@ -31,6 +31,12 @@ npm run dev
 
 `npm run db:export` ساختار و داده‌های D1 را در `devyar-backup.sql` دانلود می‌کند. این فایل در Git نادیده گرفته می‌شود.
 
+## پنل مدیریت
+
+پنل در مسیر `/admin/` همین Worker قرار دارد. مقادیر `PANEL_USERNAME`، `PANEL_PASSWORD` و `PANEL_SESSION_KEY` را در `.dev.vars` محلی یا به‌صورت Worker Secrets تنظیم کنید. کلید نشست را با `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` تولید کنید.
+
+در تنظیمات پنل، برای هر دسته شناسهٔ تاپیک مقصد را ثبت کنید. بعد از تأیید و انتشار، منبع در کتابخانه ثبت می‌شود و بات یک پیام کوتاه با لینک پیام‌های اصلی و تگ‌ها به همان تاپیک می‌فرستد.
+
 ## AI اختیاری
 
 برای تنظیم Gemini یا ارائه‌دهندهٔ دیگری سازگار با OpenAI، آدرس و مدل را با `AI_BASE_URL` و `AI_MODEL` و کلید را با Secret به نام `AI_API_KEY` تنظیم کنید. برای خاموش کردن پردازش AI از `AI_ENABLED=false` استفاده کنید.

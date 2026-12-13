@@ -2,6 +2,7 @@ import type { Store } from '../db/store.ts';
 import type { Settings } from '../config.ts';
 import { clipped, now, type Resource } from '../core/model.ts';
 import { sentId, TelegramClient, TelegramFailure } from './client.ts';
+import { sourceLinks } from './links.ts';
 
 export async function publish(store: Store, resource: Resource, client: TelegramClient, config: Settings) {
   const telegram = resource.metadata.telegram;
@@ -18,30 +19,22 @@ export async function publish(store: Store, resource: Resource, client: Telegram
     await store.publication(resource, { ...queue, status: 'skipped', error: 'source_or_target_restricted' });
     return;
   }
-  let state = { ...queue, status: 'sending' as const, claimed_at: now(), error: undefined };
-  let current = await store.publication(resource, state);
+  const state = { ...queue, status: 'sending' as const, claimed_at: now(), error: undefined };
+  const current = await store.publication(resource, state);
   if (!current) return;
-  let message = state.message_id;
   try {
-    if (!message) {
-      message = telegram.topic_id === target ? telegram.root_id : sentId(await client.call('forwardMessage', {
-        chat_id: telegram.chat_id, from_chat_id: telegram.chat_id, message_id: telegram.root_id, message_thread_id: target,
-      }));
-      state = { ...state, message_id: message };
-      const saved = await store.publication(current, state);
-      if (!saved) return;
-      current = saved;
-    }
+    const sources = sourceLinks(resource);
+    const reply = state.message_id ?? (telegram.topic_id === target ? telegram.root_id : undefined);
     const text = clipped([
-      '🤖 DevYar', resource.title, `نوع: ${resource.kind}`, resource.summary ?? '',
+      clipped(resource.title, 90), sources.join('\n') || resource.links.slice(0, 3).map((item) => item.url).join('\n'),
       resource.topics.slice(0, 8).map((tag) => `#${tag.replace(/[-.]/g, '_')}`).join(' '),
-      `ثبت‌شده در کتابخانه DevYar\nID: ${resource.id}`,
+      `DevYar · ${resource.id}`,
     ].filter(Boolean).join('\n\n'), 3500);
-    const infoId = sentId(await client.send(telegram.chat_id, target, text, message));
+    const infoId = sentId(await client.send(telegram.chat_id, target, text, reply));
     await store.publication(current, { ...state, status: 'published', info_message_id: infoId });
   } catch (error) {
     const knownFailure = error instanceof TelegramFailure && !error.uncertain;
-    await store.publication(current, { ...state, message_id: message, status: knownFailure ? 'failed' : 'uncertain',
+    await store.publication(current, { ...state, status: knownFailure ? 'failed' : 'uncertain',
       error: error instanceof TelegramFailure ? error.reason : 'interrupted_delivery' });
   }
 }

@@ -5,6 +5,8 @@
   "compatibility_date": "2026-12-13",
   "compatibility_flags": ["fetch_redirect_error"],
   "keep_vars": true,
+  "assets": { "directory": "./web" },
+  "ratelimits": [{ "name": "PANEL_LOGIN_LIMIT", "namespace_id": "1201", "simple": { "limit": 5, "period": 60 } }],
   "d1_databases": [{
     "binding": "DB",
     "database_name": "devyar",

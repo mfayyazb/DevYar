@@ -1,7 +1,7 @@
 import type { Settings } from '../config.ts';
 import type { Store } from '../db/store.ts';
 import { extract, normalize } from './extractor.ts';
-import { isCategory, isId, type Category, type Draft, type Publication, type Resource } from './model.ts';
+import { isCategory, isId, resourceCategories, type Category, type Draft, type Publication, type Resource } from './model.ts';
 import { fields, InputError, optionalString } from './validator.ts';
 
 function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
@@ -42,21 +42,30 @@ export async function submit(store: Store, data: Record<string, unknown>, key: s
 }
 
 export async function edit(store: Store, resource: Resource, data: Record<string, unknown>) {
-  if (resource.status === 'rejected') throw new InputError('Resource rejected', 409);
-  if ('content' in data || 'visibility' in data || 'metadata' in data) throw new InputError('Original content and provenance are fixed');
+  if ('visibility' in data || 'metadata' in data) throw new InputError('Provenance is fixed');
   const draft = resource.pending_update ?? resource;
-  return store.stage(resource, updateFields(draft, data));
+  if (!Object.hasOwn(data, 'content')) return store.stage(resource, updateFields(draft, data));
+  if (resource.source === 'telegram') throw new InputError('متن پیام اصلی تلگرام قابل تغییر نیست.');
+  const content = data.content;
+  if (typeof content !== 'string' || !normalize(content) || content.length > 48000 || content.includes('\u0000')) {
+    throw new InputError('متن منبع معتبر نیست.');
+  }
+  return store.stage(resource, updateFields({ ...draft, content }, data));
 }
 
 export function revisionMatches(resource: Resource, value: unknown) {
   return isId(value) && value === resource.revision;
 }
 
+export function publicationTopic(draft: Draft, config: Settings) {
+  return resourceCategories(draft).map((key) => config.topics.get(key)).find((topic) => topic !== undefined);
+}
+
 export function publicationFor(resource: Resource, config: Settings, libraryOnly: boolean): Publication | undefined {
   const draft = resource.pending_update ?? resource;
   if (!draft.metadata.telegram) return undefined;
   if (resource.visibility === 'internal' || draft.metadata.telegram.protected || libraryOnly) return { status: 'skipped' };
-  const topic = config.topics.get(draft.category);
+  const topic = publicationTopic(draft, config);
   if (!topic) throw new InputError('ابتدا دسته‌بندی مقصد را مشخص کنید یا فقط در کتابخانه ثبت کنید.');
   return { status: 'queued', target_topic_id: topic };
 }

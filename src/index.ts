@@ -1,4 +1,5 @@
 import { api, response } from './api/routes.ts';
+import { panelApi } from './admin/routes.ts';
 import { secretMatches, settings, type Env } from './config.ts';
 import { now } from './core/model.ts';
 import { InputError } from './core/validator.ts';
@@ -7,12 +8,15 @@ import { mcp } from './mcp/server.ts';
 import { TelegramClient, TelegramFailure } from './telegram/client.ts';
 import { publish } from './telegram/publication.ts';
 import { webhook } from './telegram/webhook.ts';
+import { runtimeEnv } from './core/runtime-settings.ts';
 
 export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
     const store = new Store(env.DB);
     try {
+      if ((path === '/' || path === '/admin') && request.method === 'GET') return Response.redirect(new URL('/admin/', request.url).href);
+      if (path.startsWith('/admin/api/')) return await panelApi(request, env, store);
       if (path === '/health' && request.method === 'GET') {
         await env.DB.prepare('SELECT id FROM resources LIMIT 1').first();
         return response({ status: 'ok', database: 'd1' });
@@ -23,7 +27,7 @@ export default {
         if (!env.TELEGRAM_BOT_TOKEN) return response({ error: 'telegram_token_missing' }, 503);
         try {
           const bot = await new TelegramClient(env.TELEGRAM_BOT_TOKEN).call('getMe', {}) as { username?: string };
-          if (bot?.username?.toLowerCase() !== settings(env).username) {
+          if (bot?.username?.toLowerCase() !== settings(await runtimeEnv(env)).username) {
             return response({ error: 'telegram_bot_mismatch' }, 503);
           }
           return response({ status: 'ok', telegram: 'reachable' });
@@ -44,6 +48,7 @@ export default {
     }
   },
   async scheduled(_event: ScheduledController, env: Env) {
+    env = await runtimeEnv(env);
     const config = settings(env);
     const store = new Store(env.DB);
     const time = now();

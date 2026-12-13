@@ -29,13 +29,16 @@ before(async () => {
     TOPIC_MAPPING: json({ '3d_simulation': 20, llm_coding: 30 }), DISCUSSION_TOPIC_IDS: '1,10',
     INTERNAL_TOPIC_IDS: '9', AI_ENABLED: 'false',
     TELEGRAM_BOT_TOKEN: '000000:test-placeholder', TELEGRAM_WEBHOOK_SECRET: 'test-secret',
+    PANEL_USERNAME: 'devyar-admin', PANEL_PASSWORD: 'panel-test-password', PANEL_SESSION_KEY: 'test-key-not-for-production'.repeat(2),
     API_READ_TOKEN: 'test-read', API_WRITE_TOKEN: 'test-write', API_ADMIN_TOKEN: 'test-admin' };
   store = new Store(env.DB);
-  const schema = await readFile(new URL('../migrations/0001_library.sql', import.meta.url), 'utf8');
+  const schema = (await Promise.all(['0001_library.sql', '0002_app_settings.sql'].map((file) =>
+    readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')))).join('\n');
   await env.DB.batch(schema.split(';').map((part) => part.trim()).filter(Boolean).map((query) => env.DB.prepare(query)));
 });
 beforeEach(async () => {
-  await env.DB.batch(['DELETE FROM messages', 'DELETE FROM resources'].map((sql) => env.DB.prepare(sql)));
+  await env.DB.batch(['DELETE FROM messages', 'DELETE FROM resources',
+    "UPDATE app_settings SET overrides = '{}', revision = 1, updated_at = NULL WHERE id = 1"].map((sql) => env.DB.prepare(sql)));
   calls = [];
   sequence = 900;
   failure = null;
@@ -129,9 +132,12 @@ test('captures nested replies and branches, excludes adjacent topics, and dedupl
   const published = await draftBy(101);
   assert.equal(published.status, 'approved');
   assert.equal(published.metadata.telegram.publication.status, 'published');
-  assert.deepEqual(calls.filter(({ method }) => method === 'forwardMessage').map(({ args }) => args.message_thread_id), [20]);
-  assert.equal(calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20).length, 1);
-  const forward = wire(published.metadata.telegram.publication.message_id, 20, 'بازنشر');
+  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 0);
+  const posts = calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].args.text, /https:\/\/t\.me\/c\/1234567890\/10\/101/);
+  assert.doesNotMatch(posts[0].args.text, /در داشبورد امتحان شد/);
+  const forward = wire(published.metadata.telegram.publication.info_message_id, 20, 'بازنشر');
   await message(reply(forward.message_id + 4, forward, '@DevYar_bot'));
   assert.equal((await env.DB.prepare('SELECT count(*) AS n FROM resources').first()).n, 1);
   await message(reply(108, root, 'یادداشت پس از انتشار'));
@@ -172,20 +178,20 @@ test('uses saved delivery stage after a confirmed failure and does not retry amb
   const failed = await draftBy(201);
   assert.equal(failed.status, 'approved');
   assert.equal(failed.metadata.telegram.publication.status, 'failed');
-  assert.ok(failed.metadata.telegram.publication.message_id);
+  assert.equal(failed.metadata.telegram.publication.info_message_id, undefined);
   await store.publication(failed, { ...failed.metadata.telegram.publication, status: 'queued' });
   await publish(store, await draftBy(201), telegram(), settings(env));
   assert.equal((await draftBy(201)).metadata.telegram.publication.status, 'published');
-  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 1);
+  assert.equal(calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20).length, 2);
   const another = wire(203, 10, 'Second Three.js');
   await message(another);
   await message(reply(204, another));
-  failure = { method: 'forwardMessage', type: 'timeout' };
+  failure = { method: 'sendMessage', type: 'timeout' };
   await review(await draftBy(203));
   const uncertain = await draftBy(203);
   assert.equal(uncertain.metadata.telegram.publication.status, 'uncertain');
   await publish(store, uncertain, telegram(), settings(env));
-  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 2);
+  assert.equal(calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20).length, 3);
 });
 
 test('same-topic publication skips the forward and stale callbacks stay inactive', async () => {
@@ -197,7 +203,7 @@ test('same-topic publication skips the forward and stale callbacks stay inactive
   await review(pending);
   assert.equal((await draftBy(251)).status, 'pending');
   await review(await draftBy(251));
-  assert.equal((await draftBy(251)).metadata.telegram.publication.message_id, 251);
+  assert.equal(calls.find(({ method, args }) => method === 'sendMessage' && args.reply_parameters?.message_id === 251)?.args.message_thread_id, 20);
   assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 0);
 });
 
@@ -302,6 +308,55 @@ test('Telegram health check authenticates requests and reports safe configuratio
   assert.equal(invalid.status, 503);
   assert.deepEqual(await invalid.json(), { error: 'telegram_token_format' });
   assert.equal(outbound.mock.callCount(), 1);
+});
+
+test('panel login protects CRUD and settings, and a saved topic routes an approved source', async () => {
+  const sessionRequest = async (path, method, data, cookie, origin = address, key) => {
+    const req = request(`/admin/api/${path}`, method, undefined, data);
+    if (cookie) req.headers.set('cookie', cookie);
+    if (origin) req.headers.set('origin', origin);
+    if (key) req.headers.set('idempotency-key', key);
+    return worker.fetch(req, env);
+  };
+  assert.equal((await sessionRequest('resources', 'GET')).status, 401);
+  assert.equal((await sessionRequest('login', 'POST', { username: 'devyar-admin', password: 'wrong' })).status, 401);
+  const login = await sessionRequest('login', 'POST', { username: env.PANEL_USERNAME, password: env.PANEL_PASSWORD });
+  assert.equal(login.status, 200);
+  const header = login.headers.get('set-cookie');
+  assert.match(header, /Secure; HttpOnly; SameSite=Strict/);
+  const cookie = header.split(';')[0];
+  const before = await (await sessionRequest('settings', 'GET', undefined, cookie)).json();
+  assert.equal(before.values.AI_API_KEY, undefined);
+  const mutation = { revision: before.revision, values: { TOPIC_MAPPING: '{"image_design":40}', MESSAGE_RETENTION_DAYS: '45' } };
+  assert.equal((await sessionRequest('settings', 'PUT', mutation, cookie, 'https://another.example')).status, 403);
+  assert.equal((await sessionRequest('settings', 'PUT', mutation, cookie)).status, 200);
+  assert.equal((await sessionRequest('settings', 'PUT', mutation, cookie)).status, 409);
+
+  const root = wire(411, 10, 'ابزار طراحی تصویر\nمتن کامل که در پیام انتشار تکرار نمی‌شود');
+  await message(root);
+  await message(reply(412, root, '@DevYar_bot'));
+  let resource = await draftBy(411);
+  assert.equal(resource.status, 'pending');
+  assert.match(calls[0].args.text, /https:\/\/t\.me\/c\/1234567890\/40/);
+  assert.doesNotMatch(calls[0].args.text, /متن کامل که در پیام انتشار تکرار نمی‌شود/);
+  assert.ok(calls.every(({ args }) => args.message_thread_id !== 40));
+  await review(resource, 'a');
+  resource = await draftBy(411);
+  assert.equal(resource.status, 'approved');
+  assert.equal(resource.metadata.telegram.publication.target_topic_id, 40);
+  const post = calls.find(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 40);
+  assert.match(post.args.text, /https:\/\/t\.me\/c\/1234567890\/10\/411/);
+  assert.doesNotMatch(post.args.text, /متن کامل که در پیام انتشار تکرار نمی‌شود/);
+  const info = await (await sessionRequest(`resources/${resource.id}`, 'GET', undefined, cookie)).json();
+  assert.equal(info.telegram_links.length, 1);
+  const created = await sessionRequest('resources', 'POST', { content: 'Panel source', visibility: 'shared' }, cookie, address, 'panel-test');
+  assert.equal(created.status, 201);
+  const manual = await created.json();
+  const editResponse = await sessionRequest(`resources/${manual.id}`, 'PATCH', { revision: 1, topics: ['پنل', 'test'] }, cookie);
+  assert.deepEqual((await editResponse.json()).topics, ['پنل', 'test']);
+  const deleted = await sessionRequest(`resources/${manual.id}`, 'DELETE', { revision: 2, confirmation: manual.id }, cookie);
+  assert.equal(deleted.status, 200);
+  assert.equal(await store.resource(manual.id), null);
 });
 
 test('REST supports independent write, admin and read access, search filters, and exports', async () => {

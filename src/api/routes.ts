@@ -4,6 +4,7 @@ import { categories } from '../core/model.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { isShared, listTopics, search, sharedView } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
+import { runtimeEnv } from '../core/runtime-settings.ts';
 
 export const response = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
@@ -46,7 +47,7 @@ export async function api(request: Request, env: Env, store: Store) {
     if (operation[2] === 'review') {
       if (data.decision !== 'approve' && data.decision !== 'reject') throw new InputError('Invalid decision');
       const publication = data.decision === 'approve' && !resource.metadata.telegram?.publication
-        ? publicationFor(resource, settings(env), data.library_only === true) : undefined;
+        ? publicationFor(resource, settings(await runtimeEnv(env)), data.library_only === true) : undefined;
       const next = await store.review(resource, 'api-admin', data.decision, publication);
       return next ? response(next) : response({ error: 'Review changed' }, 409);
     }

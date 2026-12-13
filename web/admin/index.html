@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>مدیریت DevYar</title>
+  <link rel="stylesheet" href="/admin/panel.css">
+  <script src="/admin/panel.js" type="module"></script>
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <p class="brand">DevYar</p>
+    <h1>ورود به پنل مدیریت</h1>
+    <form id="login-form">
+      <label>نام کاربری<input name="username" autocomplete="username" required autofocus dir="ltr"></label>
+      <label>رمز عبور<input type="password" name="password" autocomplete="current-password" required dir="ltr"></label>
+      <button class="primary" type="submit">ورود</button>
+      <p class="notice" role="status" id="login-notice"></p>
+    </form>
+  </main>
+  <div id="panel" class="shell" hidden>
+    <aside class="sidebar">
+      <p class="brand">DevYar</p>
+      <nav aria-label="بخش‌های پنل">
+        <button data-tab="resources" aria-current="page">کتابخانه</button>
+        <button data-tab="messages">پیام‌ها</button>
+        <button data-tab="settings">تنظیمات</button>
+        <button data-tab="status">مانیتورینگ</button>
+      </nav>
+      <button id="logout" class="quiet">خروج</button>
+    </aside>
+    <main class="workspace">
+      <header class="page-header"><h1 id="page-title"></h1><button id="add-resource" class="primary" hidden>منبع جدید</button></header>
+      <div id="notice" class="notice" role="status" aria-live="polite"></div>
+      <section id="workspace-content" aria-labelledby="page-title"></section>
+    </main>
+  </div>
+  <dialog id="resource-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><button class="quiet" id="close-dialog" type="button">بستن</button></div>
+    <div id="dialog-content"></div>
+  </dialog>
+</body>
+</html>
