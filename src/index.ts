@@ -9,6 +9,7 @@ import { TelegramClient, TelegramFailure } from './telegram/client.ts';
 import { publish } from './telegram/publication.ts';
 import { webhook } from './telegram/webhook.ts';
 import { runtimeEnv } from './core/runtime-settings.ts';
+import { finishCapture } from './telegram/processing.ts';
 
 export default {
   async fetch(request: Request, env: Env) {
@@ -53,8 +54,9 @@ export default {
     const store = new Store(env.DB);
     const time = now();
     await store.expire(time - config.retention);
-    if (!env.TELEGRAM_BOT_TOKEN) return;
-    const client = new TelegramClient(env.TELEGRAM_BOT_TOKEN);
+    const client = env.TELEGRAM_BOT_TOKEN ? new TelegramClient(env.TELEGRAM_BOT_TOKEN) : undefined;
+    for (const job of await store.processingJobs(time, 4)) await finishCapture(store, job, env, config, client);
+    if (!client) return;
     for (const job of await store.publicationJobs(time - 120, 4)) await publish(store, job, client, config);
   },
 } satisfies ExportedHandler<Env>;

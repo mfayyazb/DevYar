@@ -32,13 +32,15 @@ const dialog = $('#resource-dialog');
 const statusNames = { pending: 'در انتظار', approved: 'تأیید شده', rejected: 'رد شده' };
 const publicationNames = { queued: 'در صف', sending: 'در حال ارسال', published: 'منتشر شده', failed: 'ناموفق',
   uncertain: 'نامشخص', skipped: 'فقط کتابخانه' };
-const pageNames = { resources: 'کتابخانه', messages: 'پیام‌های تلگرام', settings: 'تنظیمات بات و دیتابیس', status: 'مانیتورینگ' };
+const pageNames = { resources: 'کتابخانه', messages: 'پیام‌های تلگرام', users: 'کاربران و دعوت',
+  tags: 'تگ‌ها', settings: 'تنظیمات بات و دیتابیس', status: 'مانیتورینگ' };
 const date = (value) => value ? new Date(value * 1000).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran', dateStyle: 'short', timeStyle: 'short' }) : '—';
 const yes = (value) => value ? 'فعال' : 'غیرفعال';
 let catalog;
 let tab = 'resources';
 let loadSequence = 0;
-const filters = { resources: { q: '', status: '', offset: 0 }, messages: { q: '', offset: 0 } };
+const filters = { resources: { q: '', status: '', category: '', related: '', kind: '', tag: '', from: '', to: '',
+  publication: '', offset: 0 }, messages: { q: '', offset: 0 } };
 
 function notice(text = '', error = false, node = $('#notice')) {
   node.textContent = text;
@@ -106,6 +108,12 @@ async function load() {
   if (current !== loadSequence) return;
   if (active === 'resources' || active === 'messages') return list(data);
   if (active === 'settings') return settingsForm(data);
+  if (active === 'users') {
+    const invites = await api('invites');
+    if (current === loadSequence) users(data, invites);
+    return;
+  }
+  if (active === 'tags') return tagLibrary(data);
   metrics(data);
 }
 
@@ -124,9 +132,16 @@ function list(data) {
   query.setAttribute('aria-label', query.placeholder);
   const toolbar = make('form', [query], { class: 'toolbar' });
   if (resources) {
-    const filter = select('status', [['', 'همهٔ وضعیت‌ها'], ...Object.entries(statusNames)], state.status);
-    filter.setAttribute('aria-label', 'وضعیت منبع');
-    toolbar.append(filter);
+    const categoryOptions = Object.entries(catalog.categories);
+    const choices = [
+      ['status','وضعیت',Object.entries(statusNames)], ['category','دستهٔ اصلی',categoryOptions],
+      ['related','دستهٔ مرتبط',categoryOptions], ['kind','نوع محتوا',catalog.kinds.map((kind) => [kind, kind])],
+      ['publication','وضعیت انتشار',Object.entries(publicationNames)],
+    ];
+    const all = choices.map(([name, label, options]) => field(label, select(name, [['', 'همه'], ...options], state[name])));
+    all.push(field('تگ', input('tag', state.tag)), field('از تاریخ', input('from', state.from, 'date')),
+      field('تا تاریخ', input('to', state.to, 'date')));
+    toolbar.append(make('details', [el('summary', 'فیلترها'), make('div', all, { class:'columns' })], { class:'filters' }));
   }
   toolbar.append(el('button', 'جست‌وجو', { type: 'submit' }));
   toolbar.addEventListener('submit', (event) => {
@@ -170,12 +185,58 @@ function messageDetails(row) {
 }
 
 const tags = (value) => value.split(/[،,\n]+/).map((tag) => tag.trim()).filter(Boolean);
+function tagEditor(initial = []) {
+  const chips = el('div', null, { class: 'chips' });
+  const entry = input('tag-entry');
+  entry.maxLength = 48;
+  entry.placeholder = 'افزودن تگ';
+  entry.setAttribute('aria-label', 'تگ جدید');
+  entry.setAttribute('list', 'known-tags');
+  const known = el('datalist', null, { id: 'known-tags' });
+  const values = [...initial];
+  const hidden = input('topics', '', 'hidden');
+  api('tags').then((data) => known.replaceChildren(...data.items.map(({ tag }) => el('option', null, { value: tag })))).catch(() => undefined);
+  function render() {
+    hidden.value = values.join('، ');
+    chips.replaceChildren(...values.map((tag, index) => make('span', [
+      el('bdi', tag), button('حذف', () => { values.splice(index, 1); render(); }, 'chip-remove'),
+    ], { class: 'chip' })));
+  }
+  function add() {
+    for (const tag of tags(entry.value)) {
+      if (!values.some((value) => value.toLocaleLowerCase() === tag.toLocaleLowerCase()) && values.length < 30) values.push(tag);
+    }
+    entry.value = '';
+    render();
+  }
+  entry.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ',' || event.key === '،') { event.preventDefault(); add(); }
+  });
+  render();
+  return make('fieldset', [el('legend', 'تگ‌ها'), chips,
+    make('div', [entry, button('افزودن تگ', add)], { class: 'actions' }), known, hidden]);
+}
+
+function linkEditor(initial = []) {
+  const rows = el('div', null, { class: 'stack' });
+  function add(value = { url: '', type: 'website' }) {
+    const address = input('link-url', value.url);
+    address.dir = 'ltr'; address.placeholder = 'https://…'; address.setAttribute('aria-label', 'نشانی لینک');
+    const kind = select('link-type', catalog.linkTypes.map((key) => [key, key]), value.type);
+    kind.setAttribute('aria-label', 'نوع لینک');
+    const row = make('div', [address, kind], { class: 'link-row' });
+    row.append(button('حذف', () => row.remove()));
+    rows.append(row);
+  }
+  initial.forEach(add);
+  return make('fieldset', [el('legend', 'لینک‌های منبع'), rows, button('افزودن لینک', () => add())]);
+}
 function resourceForm(row) {
   const editing = Boolean(row);
   const work = row?.pending_update ?? row;
   const textEditable = row?.source !== 'telegram';
   const selected = [work?.category, ...(work?.metadata.secondary_categories ?? [])].filter((key) => key && key !== 'other');
-  const first = select('primary', [['', 'بدون دستهٔ اصلی'], ...Object.entries(catalog.categories).filter(([id]) => id !== 'other')], selected[0] ?? '');
+  const first = select('primary', [['', 'تشخیص خودکار'], ...Object.entries(catalog.categories)], work?.category ?? '');
   const boxes = Object.entries(catalog.categories).filter(([id]) => id !== 'other').map(([id, label]) => {
     const check = input('categories', id, 'checkbox'); check.checked = selected.includes(id);
     return make('label', [check, el('span', label)], { class: 'check' });
@@ -185,10 +246,9 @@ function resourceForm(row) {
     ...(textEditable ? [field('متن منبع', input('content', work?.content, 'textarea'))] : []),
     field('خلاصه', input('summary', work?.summary, 'textarea')),
     make('div', [field('نوع', select('kind', [['', 'تشخیص خودکار'], ...catalog.kinds.map((kind) => [kind, kind])], work?.kind)),
-      field('دستهٔ اصلی انتشار', first)], { class: 'columns' }),
-    make('fieldset', [el('legend', 'دسته‌ها'), make('div', boxes, { class: 'columns' })]),
-    field('تگ‌ها، با ویرگول جدا کنید', input('topics', work?.topics.join('، '))),
-    field('لینک‌های منبع، هر خط یک آدرس', input('links', work?.links.map(({ url }) => url).join('\n'), 'textarea')),
+    field('دستهٔ اصلی انتشار', first)], { class: 'columns' }),
+    make('fieldset', [el('legend', 'دسته‌های مرتبط'), make('div', boxes, { class: 'columns' })]),
+    tagEditor(work?.topics), linkEditor(work?.links),
     ...(!editing ? [field('نمایش در کتابخانه', select('visibility', [['shared', 'اشتراکی'], ['internal', 'داخلی']]))] : []),
     el('button', editing ? 'ذخیرهٔ تغییرات' : 'ایجاد پیش‌نویس', { type: 'submit', class: 'primary' }),
   ]);
@@ -200,9 +260,8 @@ function resourceForm(row) {
       const primary = data.get('primary');
       const categories = [...new Set([primary, ...data.getAll('categories')].filter(Boolean))];
       const topics = tags(data.get('topics'));
-      const urls = data.get('links').split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
-      const existing = new Map((work?.links ?? []).map(({ url, type }) => [url, type]));
-      const links = urls.map((url) => ({ url, type: existing.get(url) ?? 'website' }));
+      const linkTypes = data.getAll('link-type');
+      const links = data.getAll('link-url').map((url, index) => ({ url: url.trim(), type: linkTypes[index] })).filter(({ url }) => url);
       const changes = { ...(data.get('title').trim() ? { title: data.get('title') } : {}),
         summary: data.get('summary') || null, ...(data.get('kind') ? { kind: data.get('kind') } : {}),
         ...(editing || categories.length ? { categories } : {}), ...(editing || topics.length ? { topics } : {}),
@@ -213,11 +272,14 @@ function resourceForm(row) {
       await load();
       resourceForm(await api(`resources/${updated.id}`));
       notice('ذخیره شد.', false, $('#dialog-notice'));
-    }, form.querySelector('button'), $('#dialog-notice'));
+    }, form.querySelector('button[type=submit]'), $('#dialog-notice'));
   });
   const details = el('div', null, { class: 'stack' });
   if (editing) {
     details.append(el('p', `${statusNames[row.status]} · ${publicationNames[row.metadata.telegram?.publication?.status] ?? '—'} · بازبینی ${row.revision}`, { class: 'muted' }));
+    for (const error of [work.metadata.processing?.error, row.metadata.telegram?.publication?.error].filter(Boolean)) {
+      details.append(el('p', error, { class: 'notice error', dir: 'ltr' }));
+    }
     details.append(make('details', [el('summary', 'متن اصلی'), el('p', work.content || 'پیوست', { class: 'body-text' })]));
     for (const link of row.telegram_links ?? []) details.append(el('a', 'پیام در تلگرام', { href: link, target: '_blank', rel: 'noopener noreferrer' }));
   }
@@ -235,6 +297,11 @@ function resourceForm(row) {
     if (row.metadata.telegram?.publication?.status === 'failed') actions.append(button('تلاش مجدد انتشار', async () => {
       await api(`resources/${row.id}/retry`, 'POST', { revision: row.revision }); dialog.close(); await load();
     }));
+    actions.append(button('پردازش مجدد با AI', async () => {
+      await api(`resources/${row.id}/analyze`, 'POST', { revision: row.revision });
+      resourceForm(await api(`resources/${row.id}`));
+      notice('پیشنهاد AI در بازبینی ثبت شد.', false, $('#dialog-notice'));
+    }));
     actions.append(button('حذف منبع', async () => {
       if (!confirm('رکورد این منبع از کتابخانه حذف شود؟')) return;
       await api(`resources/${row.id}`, 'DELETE', { revision: row.revision, confirmation: row.id });
@@ -247,48 +314,137 @@ function resourceForm(row) {
 
 const configGroups = [
   ['تلگرام', { BOT_USERNAME: 'نام بات', ALLOWED_CHAT_IDS: 'شناسه‌های گروه', ADMIN_IDS: 'شناسه‌های مدیر تلگرام',
-    DISCUSSION_TOPIC_IDS: 'شناسهٔ تاپیک‌های گفتگو', INTERNAL_TOPIC_IDS: 'شناسهٔ تاپیک‌های داخلی' }],
+    DISCUSSION_TOPIC_IDS: 'شناسهٔ تاپیک‌های گفتگو', INTERNAL_TOPIC_IDS: 'شناسهٔ تاپیک‌های داخلی',
+    CAPTURE_ENABLED: 'ثبت با منشن', APPROVAL_MODE: 'حالت تأیید منابع', CAPTURE_NOTICE: 'اعلان ثبت موفق',
+    PUBLISH_TELEGRAM: 'انتشار تلگرام', PUBLISH_TAGS: 'ارسال عنوان و تگ کنار فوروارد', PUBLISH_SILENT: 'انتشار بی‌صدا',
+    PUBLISH_ADS: 'انتشار تبلیغات', PUBLISH_OTHER: 'انتشار خودکار دستهٔ سایر',
+    SYSTEM_CHAT_ID: 'شناسهٔ گروه هشدار', SYSTEM_THREAD_ID: 'شناسهٔ تاپیک هشدار' }],
   ['دیتابیس', { MESSAGE_RETENTION_DAYS: 'نگهداری پیام‌ها (روز)', CONTEXT_MAX_MESSAGES: 'سقف تعداد پیام‌های مرتبط', CONTEXT_MAX_CHARS: 'سقف حجم متن مرتبط' }],
   ['هوش مصنوعی', { AI_ENABLED: 'Gemini یا ارائه‌دهندهٔ سازگار', AI_BASE_URL: 'آدرس ارائه‌دهنده', AI_MODEL: 'مدل',
-    AI_TIMEOUT_MS: 'مهلت پاسخ (میلی‌ثانیه)', AI_MAX_INPUT_CHARS: 'سقف متن ورودی', AI_MAX_OUTPUT_TOKENS: 'سقف توکن خروجی' }],
+    AI_TIMEOUT_MS: 'مهلت پاسخ (میلی‌ثانیه)', AI_MAX_INPUT_CHARS: 'سقف متن ورودی', AI_MAX_OUTPUT_TOKENS: 'سقف توکن خروجی',
+    AI_LANGUAGE: 'زبان عنوان و خلاصه' }],
 ];
+const configChoices = Object.fromEntries(['AI_ENABLED','CAPTURE_ENABLED','PUBLISH_TELEGRAM','PUBLISH_TAGS','PUBLISH_SILENT','PUBLISH_ADS','PUBLISH_OTHER']
+  .map((key) => [key, [['true','فعال'],['false','غیرفعال']]]));
+Object.assign(configChoices, {
+  APPROVAL_MODE: [['manual','دستی'],['automatic','خودکار']],
+  CAPTURE_NOTICE: [['message','پیام کوتاه'],['reaction','واکنش'],['none','بی‌صدا']],
+  AI_LANGUAGE: [['fa','فارسی'],['en','انگلیسی']],
+});
 function settingsForm(data) {
   const form = el('form');
   for (const [group, entries] of configGroups) {
-    const controls = Object.entries(entries).map(([key, label]) => field(label, key === 'AI_ENABLED'
-      ? select(key, [['true', 'فعال'], ['false', 'غیرفعال']], data.values[key])
+    const controls = Object.entries(entries).map(([key, label]) => field(label, configChoices[key]
+      ? select(key, configChoices[key], data.values[key])
       : input(key, data.values[key])));
     form.append(make('section', [el('h2', group), make('div', controls, { class: 'columns' })], { class: 'card stack' }));
   }
   const mapping = JSON.parse(data.values.TOPIC_MAPPING || '{}');
-  const topics = Object.entries(catalog.categories).filter(([key]) => key !== 'other');
+  const labels = JSON.parse(data.values.CATEGORY_LABELS || '{}');
+  const topics = Object.entries(catalog.categories);
   form.append(make('section', [el('h2', 'تاپیک مقصد هر دسته'),
-    el('p', 'شناسهٔ عددی یا لینک تاپیک را وارد کنید.', { class: 'muted' }),
-    make('div', topics.map(([key, label]) => field(label, input(`topic-${key}`, mapping[key] ?? ''))), { class: 'columns' }),
+    el('p', 'اگر گروه مقصد را خالی بگذارید، از گروه اصلی پیام استفاده می‌شود.', { class: 'muted' }),
+    ...topics.map(([key, label]) => {
+      const current = typeof mapping[key] === 'number' ? { thread_id: mapping[key] } : mapping[key] ?? {};
+      return make('div', [field(label, input(`label-${key}`, labels[key] ?? label)),
+        field('شناسهٔ تاپیک یا لینک خصوصی', input(`topic-${key}`, current.thread_id)),
+        field('شناسهٔ گروه مقصد', input(`chat-${key}`, current.chat_id)),
+        field('انتشار', select(`enabled-${key}`, [['true','فعال'],['false','غیرفعال']], String(current.enabled !== false))),
+      ], { class: 'columns topic-config' });
+    }),
   ], { class: 'card stack' }), el('button', 'ذخیرهٔ تنظیمات', { type: 'submit', class: 'primary' }));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     void run(async () => {
       const values = Object.fromEntries(new FormData(form));
       const target = {};
+      const names = { ...labels };
       for (const [key] of topics) {
         const name = `topic-${key}`;
         const raw = values[name].trim();
-        const id = /^https:\/\/t\.me\/c\/\d+\/(\d+)/u.exec(raw)?.[1] ?? raw;
+        const link = /^https:\/\/t\.me\/c\/(\d+)\/(\d+)/u.exec(raw);
+        const id = link?.[2] ?? raw;
+        const chat = values[`chat-${key}`].trim() || (link ? String(-(1e12 + Number(link[1]))) : '');
         if (id && !/^[1-9]\d*$/.test(id)) throw new Error(`شناسهٔ تاپیک ${catalog.categories[key]} معتبر نیست.`);
-        if (id) target[key] = Number(id);
-        delete values[name];
+        if (chat && !/^-[1-9]\d*$/.test(chat)) throw new Error('شناسهٔ گروه مقصد معتبر نیست.');
+        if (id) target[key] = { thread_id: Number(id), ...(chat ? { chat_id: Number(chat) } : {}), enabled: values[`enabled-${key}`] === 'true' };
+        if (values[`label-${key}`].trim() !== catalog.categories[key]) names[key] = values[`label-${key}`].trim();
+        for (const field of [name, `chat-${key}`, `enabled-${key}`, `label-${key}`]) delete values[field];
       }
       values.TOPIC_MAPPING = JSON.stringify(target);
+      values.CATEGORY_LABELS = JSON.stringify(names);
       const updated = await api('settings', 'PUT', { values, revision: data.revision });
+      catalog = await api('session');
       settingsForm(updated); notice('تنظیمات ذخیره و اعمال شد.');
     }, form.querySelector('button'));
   });
   content.replaceChildren(form);
 }
 
+function users(data, invites) {
+  const roles = { owner: 'مالک', admin: 'مدیر', contributor: 'مشارکت‌کننده', guest: 'بدون مجوز' };
+  const rows = data.items.map((row) => {
+    const role = select('role', Object.entries(roles).filter(([key]) => key !== 'owner'), row.role);
+    const active = select('active', [['1','فعال'],['0','غیرفعال']], String(row.active));
+    return [String(row.telegram_id), row.name || row.username || '—', row.role === 'owner' ? 'مالک' : role,
+      row.role === 'owner' ? 'فعال' : active, row.role === 'owner' ? '—' :
+        button('ذخیره', async () => {
+          await api(`users/${row.telegram_id}`, 'PATCH', { role: role.value, active: active.value === '1' });
+          await load(); notice('دسترسی کاربر به‌روز شد.');
+        })];
+  });
+  const hours = input('hours', '24', 'number');
+  const uses = input('uses', '1', 'number');
+  const issued = el('output', '', { dir:'ltr', 'aria-live':'polite' });
+  const invitation = make('section', [el('h2','دعوت‌نامه'), make('div', [field('اعتبار (ساعت)', hours),
+    field('تعداد استفاده', uses), button('ساخت کد', async () => {
+      const result = await api('invites', 'POST', { hours:Number(hours.value), uses:Number(uses.value) });
+      invites.items = (await api('invites')).items;
+      users(data, invites);
+      $('#new-invite').textContent = result.code;
+      notice('کد را خصوصی به کاربر بدهید. این مقدار فقط یک بار نمایش داده می‌شود.');
+    }, 'primary')], { class:'split' }), issued], { class:'card stack' });
+  issued.id = 'new-invite';
+  const inviteRows = invites.items.map((row) => [
+    row.id.slice(0,8), String(row.remaining), date(row.expires_at), row.revoked_at ? 'لغوشده' : String(date(row.created_at)),
+    row.revoked_at ? '—' : button('لغو', async () => {
+      await api(`invites/${row.id}`, 'DELETE');
+      await load(); notice('دعوت لغو شد.');
+    }, 'danger'),
+  ]);
+  content.replaceChildren(make('div', [table(['شناسهٔ تلگرام','نام','نقش','دسترسی',''], rows), invitation,
+    table(['شناسهٔ دعوت','مانده','انقضا','ساخت',''], inviteRows)], { class:'stack' }));
+}
+
+function tagLibrary(data) {
+  const from = input('from');
+  const to = input('to');
+  const query = input('q', '', 'search');
+  const rows = el('div');
+  function display(values) {
+    rows.replaceChildren(table(['تگ','تعداد منابع',''], values.items.map(({ tag, total }) =>
+      [el('bdi', tag), String(total), button('انتخاب', () => { from.value = tag; })])));
+  }
+  display(data);
+  const bar = make('div', [field('جست‌وجوی تگ', query),
+    button('جست‌وجو', async () => display(await api(`tags?${new URLSearchParams({ q: query.value })}`)))], { class:'split' });
+  const merge = make('section', [el('h2','ادغام یا تغییر نام تگ'), field('تگ فعلی', from), field('تگ مقصد', to),
+    button('بررسی ادغام', async () => {
+      const input = { from:from.value, to:to.value };
+      const result = await api('tags/merge', 'POST', input);
+      if (!result.affected || !confirm(`${result.affected} منبع تغییر می‌کند. ادغام انجام شود؟`)) {
+        notice(`${result.affected} منبع یافت شد.`);
+        return;
+      }
+      await api('tags/merge', 'POST', { ...input, apply:true, expected:result.affected });
+      await load(); notice('تگ‌ها به‌روز شدند.');
+    })], { class:'card stack' });
+  content.replaceChildren(make('div', [bar, rows, merge], { class:'stack' }));
+}
+
 function metrics(data) {
   const counts = Object.fromEntries(data.library.map((item) => [item.status, item.total]));
+  const lastCheck = (probe) => probe ? `${probe.connected ? 'برقرار' : probe.error ?? 'ناموفق'} · ${date(probe.checked_at)}` : 'آزمون نشده';
   const monitor = make('div', [
     ['اتصال دیتابیس', data.database === 'ok' ? 'برقرار' : 'خطا'],
     ['پیام‌های ذخیره‌شده', String(data.cache?.total ?? 0)],
@@ -296,22 +452,38 @@ function metrics(data) {
     ['پیش‌نویس‌ها', String(counts.pending ?? 0)],
     ['تأیید شده', String(counts.approved ?? 0)],
     ['رد شده', String(counts.rejected ?? 0)],
-    ['تنظیمات تلگرام', yes(data.telegram_configured)],
-    ['هوش مصنوعی', `${yes(data.ai_enabled && data.ai_configured)} · ${data.ai_model ?? '—'}`],
+    ['کل منابع', String(Object.values(counts).reduce((sum, item) => sum + item, 0))],
+    ['در حال پردازش', String(data.processing.filter(({ state }) => ['retry','queued','processing'].includes(state))
+      .reduce((sum, item) => sum + item.total, 0))],
+    ['کاربران مجاز', String(data.authorized_users ?? 0)],
+    ['خطاهای قطعی پردازش', String(data.failed?.processing ?? 0)],
+    ['خطاها و ارسال‌های نامطمئن', String(data.failed?.publication ?? 0)],
+    ['آخرین آزمون تلگرام', data.telegram_configured ? lastCheck(data.service_checks?.telegram) : 'تنظیم نشده'],
+    ['آخرین آزمون هوش مصنوعی', data.ai_enabled && data.ai_configured ? lastCheck(data.service_checks?.ai) : 'غیرفعال یا ناقص'],
   ].map(([label, value]) => make('div', [el('p', label, { class: 'muted' }), el('strong', value)], { class: 'card metric' })), { class: 'grid' });
   const actions = make('div', [
     button('آزمون تلگرام', async () => {
-      const result = await api('probe', 'POST', { service: 'telegram' });
-      notice(result.matches ? `وب‌هوک تأیید شد · ${result.pending} در صف · آخرین خطا: ${date(result.last_error_at)}` :
-        'وب‌هوک روی آدرس این پنل ثبت نشده است.', !result.matches);
+      try {
+        const result = await api('probe', 'POST', { service: 'telegram' });
+        await load();
+        notice(result.matches ? `وب‌هوک تأیید شد · ${result.pending} در صف · آخرین خطا: ${date(result.last_error_at)}` :
+          result.connected ? 'تلگرام پاسخ داد. وب‌هوک برای آدرس دیگری ثبت شده است.' : 'وب‌هوک ثبت نشده است.', !result.connected);
+      } catch (error) {
+        await load();
+        throw error;
+      }
     }),
     button('آزمون Gemini / AI', async () => {
       const result = await api('probe', 'POST', { service: 'ai' });
+      await load();
       notice(result.connected ? 'مدل برای نمونهٔ آزمایشی خلاصه ساخت.' : 'از مدل خلاصهٔ قابل استفاده دریافت نشد.', !result.connected);
     }),
     button('تازه‌سازی', load),
   ], { class: 'actions' });
-  content.replaceChildren(make('div', [monitor, actions], { class: 'stack' }));
+  const errors = data.errors?.map((row) => [row.title, row.processing ?? '—', row.delivery ?? '—',
+    button('بررسی', async () => resourceForm(await api(`resources/${row.id}`)))]) ?? [];
+  content.replaceChildren(make('div', [monitor, actions, el('h2','خطاهای اخیر'),
+    errors.length ? table(['منبع','پردازش','انتشار',''], errors) : el('p','خطای فعالی ثبت نشده است.', { class:'muted' })], { class: 'stack' }));
 }
 
 enter().catch((error) => { loginScreen(); if (error.message !== 'ابتدا وارد پنل شوید.') notice(error.message, true, $('#login-notice')); });

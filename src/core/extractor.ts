@@ -30,6 +30,16 @@ export const searchAliases = (term: string) => {
   const key = topicName(term);
   return [...new Set([normalize(term), normalize(key), ...(dictionary[key] ?? []).map(normalize)])];
 };
+export function uniqueTags(values: string[], limit = 30) {
+  const tags = new Map<string, string>();
+  for (const raw of values) {
+    const tag = raw.replace(/^#+/u, '').replace(/\s+/gu, ' ').trim();
+    const key = topicName(tag);
+    if (tag.length > 48 || !key || /^(خفن|جالب|خوب|عالی|cool|nice|interesting|good)$/u.test(key)) continue;
+    if (!tags.has(key)) tags.set(key, tag);
+  }
+  return [...tags.values()].slice(0, limit);
+}
 export const topicsFromText = (content: string) => {
   const text = normalize(content);
   return [...new Set([
@@ -108,29 +118,39 @@ export function extractLinks(messages: Pick<Message, 'text' | 'metadata'>[]) {
 }
 
 const categoryWords: [Category, RegExp][] = [
-  ['3d_simulation', /\b(?:three\.?js|webgpu|blender|3d|simulation)\b|سه بعدی|شبیه سازی/],
-  ['video_audio', /\b(?:video|audio|ffmpeg|tts)\b|ویدیو|پادکست|(?:تولید|ویرایش|پردازش|تبدیل|پخش) صدا/],
-  ['image_design', /\b(?:image|icon|design|figma|ui|excalidraw|diagram|drawing)\b|تصویر|آیکون|طراحی|نقاشی|دیاگرام/],
-  ['tools_infrastructure', /\b(?:docker|cloudflare|database|kubernetes|deploy|infrastructure)\b|دیتابیس|زیرساخت/],
-  ['llm_coding', /\b(?:mcp|llm|codex|claude|github copilot|skill|prompt|coding|model)\b|پرامپت|کدنویسی|هوش مصنوعی|مدل/],
+  ['business_economy', /\b(?:earnings|revenue|profitability|market share|e-commerce)\b|سودآوری|درآمد شرکت|اقتصاد|تجارت الکترونیک/],
+  ['3d_simulation', /\b(?:three\.?js|blender|unreal engine|3d|simulation|game development|video game)\b|سه بعدی|شبیه سازی|بازی سازی|بازی ویدیویی/],
+  ['video_audio', /\b(?:video editing|audio|ffmpeg|tts|music)\b|ویدیو|پادکست|موسیقی|(?:تولید|ویرایش|پردازش|تبدیل|پخش) صدا/],
+  ['tools_infrastructure', /\b(?:docker|cloudflare|database|kubernetes|deploy|infrastructure|ocr)\b|دیتابیس|زیرساخت|تشخیص نوری نویسه/],
+  ['image_design', /\b(?:image|icon|figma|ui|liquid glass|excalidraw|diagram|drawing)\b|تصویر|آیکون|طراحی رابط|نقاشی|دیاگرام/],
+  ['science_technology', /\b(?:astronomy|biology|quantum|physics|robotics)\b|زیست شناسی|فیزیک|کوانتوم|نجوم|رباتیک/],
+  ['coding_software', /\b(?:mcp|coding|programming|react|typescript|software architecture)\b|کدنویسی|معماری نرم افزار|برنامه نویسی/],
+  ['ai_llm', /\b(?:llm|language model|neural model|codex|claude|prompt|fine tuning)\b|پرامپت|مدل زبانی|هوش مصنوعی/],
 ];
 const categoryTags: Record<string, Category> = {
   '3d': '3d_simulation', '3d-simulation': '3d_simulation', '3d-simulation-rendering': '3d_simulation',
   'video': 'video_audio', 'audio': 'video_audio', 'video-audio': 'video_audio', 'ویدیو': 'video_audio',
   'image': 'image_design', 'design': 'image_design', 'image-design': 'image_design', 'تصویر': 'image_design',
   'infrastructure': 'tools_infrastructure', 'tools': 'tools_infrastructure', 'tools-infrastructure': 'tools_infrastructure',
-  'llm': 'llm_coding', 'coding': 'llm_coding', 'llm-coding': 'llm_coding',
+  'llm': 'ai_llm', 'ai': 'ai_llm', 'coding': 'coding_software', 'llm-coding': 'llm_coding',
+  'science': 'science_technology', 'business': 'business_economy',
 };
 export const categoryTag = (text: string) => [...text.matchAll(/#([\p{L}\p{N}_\u200c-]+)/gu)]
   .map((match) => categoryTags[topicName(match[1])]).find(Boolean);
 
 function classifyKind(text: string, links: Link[], attachments: Attachment[]): Kind {
+  if (/^(?:ad|advertisement|تبلیغ|آگهی)\s*[:：]|#تبلیغات|کد تخفیف|sponsored by/iu.test(text)) return 'advertisement';
   if (/\b(?:skill|skills add)\b|(?:^|\s)مهارت(?:$|\s)/i.test(text) ||
       links.some(({ url }) => /\/skill\.md(?:[?#]|$)/i.test(url)) ||
       attachments.some((item) => /^skill\.md$/i.test(item.file_name ?? ''))) return 'skill';
   if (/^(?:prompt|پرامپت)\b|^پرامپت\s*[:：]|\bprompt template\b/i.test(text)) return 'prompt';
   if (/\bmcp(?: server)?\b/i.test(text)) return 'mcp';
   if (/^(?:idea\b|ایده)\s*[:：]|\bwhat if we\b/i.test(text)) return 'idea';
+  if (/\b(?:built a|made a|prototype|my project)\b|(?:بازی|پروژه).{0,55}(?:ساختم|ساخته|ساختن)|ساختم|نمونه پیاده سازی/iu.test(text)) return 'project';
+  if (/^(?:نکته|ترفند|technical tip)\s*[:：]/iu.test(text)) return 'technical_tip';
+  if (/^(?:تحلیل|دیدگاه|analysis)\s*[:：]/iu.test(text)) return 'analysis';
+  if (/^(?:دانستنی|آیا می دانستید|fact)\s*[:：؟]|^آیا می دانستید/iu.test(text)) return 'fact';
+  if (/^(?:طنز|شوخی|humor)\s*[:：]/iu.test(text)) return 'humor';
   if (/\b(?:ai model|language model|neural model)\b|مدل(?: هوش مصنوعی| زبانی)|به اسم .*model/i.test(text) ||
       links.some(({ url }) => /^https?:\/\/huggingface\.co\/(?!spaces\/|datasets\/)[\w.-]+\/[\w.-]+/i.test(url))) return 'model';
   if (/\blibrary\b|کتابخانه/i.test(text) || links.some(({ type }) => type === 'package')) return 'library';
@@ -140,7 +160,7 @@ function classifyKind(text: string, links: Link[], attachments: Attachment[]): K
   if (/\b(?:tool|utility)\b|ابزار/i.test(text)) return 'tool';
   if (links.length && links.every(({ type }) => type === 'repository') &&
       (httpUrl(text.trim()) || /\b(?:github repo|repository)\b|ریپوزیتوری|سورس کد/i.test(text))) return 'repository';
-  if (links.some(({ type }) => type === 'website')) return 'website';
+  if (links.some(({ url }) => url === linkKey(text.trim())) || /^(?:وب سایت|وبسایت|website)\s*[:：]/iu.test(text)) return 'website';
   return 'unknown';
 }
 
@@ -150,16 +170,18 @@ export function extract(messages: Pick<Message, 'text' | 'metadata'>[], content:
   const first = messages[0]?.text.trim().split(/\r?\n/, 1)[0].replace(/^#+\s+/, '').trim();
   const input = normalize(content);
   const named = /(?:به اسم|به نام|called)\s+([A-Za-z][A-Za-z0-9 ._+-]{1,75}?)(?=[؛:،!\n]|\s+(?:که|است|was|is)\b|$)/i.exec(content)?.[1]?.trim();
-  const title = named || (first && !httpUrl(first) ? first : links[0]?.label || first) ||
+  const clean = first?.replace(/^(?:اقا برگام|آقا برگام|این خیلی خفنه|امروز من)\s*[!،,:-]*\s*/u, '')
+    .split(/\s+/u).slice(0, 12).join(' ');
+  const title = named || (first && !httpUrl(first) ? clean : links[0]?.label || first) ||
     attachments[0]?.file_name || (attachments.length ? 'پیوست تلگرام' : 'منبع بدون عنوان');
   const kind = classifyKind(input, links.map(({ link }) => link), attachments);
   const inferred = categoryWords.filter(([, rule]) => rule.test(input)).map(([key]) => key);
   const tagged = categoryTag(content);
-  const primary = kind === 'mcp' || kind === 'skill' || kind === 'prompt' ? 'llm_coding' : inferred[0];
+  const primary = kind === 'mcp' ? 'coding_software' : kind === 'prompt' ? 'ai_llm' : inferred[0];
   const category = explicit ?? topic ?? tagged ?? primary ?? 'other';
   const secondaryCategories = [...new Set([tagged, ...inferred])].filter(
     (key): key is Category => Boolean(key && key !== category),
-  );
+  ).slice(0, 2);
   const topics = topicsFromText(content);
   if (kind === 'mcp' && !topics.includes('mcp')) topics.unshift('mcp');
   return { title: clipped(title, 160), content, summary: null, category,

@@ -67,6 +67,14 @@ td:first-child { overflow-wrap: anywhere; min-width: 10rem; }
 .split > * { flex: 1 1 9rem; }
 .check { display: flex; gap: .5rem; align-items: center; }
 .muted { color: var(--muted); }
+.filters { flex: 1 1 100%; }
+.filters .columns { padding-block-start: .7rem; }
+.topic-config { padding-block: .6rem; border-block-end: 1px solid var(--line); }
+.chips, .link-row { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.chip { display: inline-flex; gap: .35rem; align-items: center; background: var(--tint); padding: .2rem .55rem; border-radius: 20px; }
+.chip-remove { border: 0; background: transparent; padding: 0 .25rem; color: var(--muted); font-size: .75rem; }
+.link-row input { flex: 1 1 16rem; }
+.link-row select { width: auto; }
 .body-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; background: var(--page); padding: .8rem; border-radius: 8px; }
 .metric strong { display: block; font-size: 1.3rem; padding-block-start: .35rem; }
 dialog { padding: clamp(1rem, 3vw, 1.8rem); max-width: min(90vw, 790px); width: 100%; max-height: 90vh; }

@@ -35,10 +35,11 @@ export class Store {
 
   async telegramResource(chat: number, message: number) {
     const row = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram'
-      AND json_extract(metadata, '$.telegram.chat_id') = ?
+      AND coalesce(json_extract(metadata, '$.telegram.publication.target_chat_id'), json_extract(metadata, '$.telegram.chat_id')) = ?
       AND (json_extract(metadata, '$.telegram.publication.message_id') = ?
-        OR json_extract(metadata, '$.telegram.publication.info_message_id') = ?) LIMIT 1`)
-      .bind(chat, message, message).first<ResourceRow>();
+        OR json_extract(metadata, '$.telegram.publication.info_message_id') = ?
+        OR EXISTS(SELECT 1 FROM json_each(resources.metadata, '$.telegram.publication.forwarded_ids') WHERE value=?)) LIMIT 1`)
+      .bind(chat, message, message, message).first<ResourceRow>();
     return row && readResource(row);
   }
 
@@ -135,6 +136,21 @@ export class Store {
     return result.meta.changes === 1;
   }
 
+  async album(chat: number, topic: number, mediaGroup: string) {
+    const { results } = await this.db.prepare(`SELECT * FROM messages WHERE chat_id=? AND topic_id=?
+      AND json_extract(metadata,'$.media_group')=? ORDER BY message_id LIMIT 10`).bind(chat, topic, mediaGroup).all<MessageRow>();
+    return results.map(readMessage);
+  }
+
+  async processingJobs(time: number, limit: number) {
+    const { results } = await this.db.prepare(`SELECT * FROM resources WHERE status='pending'
+      AND (json_extract(metadata,'$.processing.state') IN ('queued','retry','processing')
+        OR (json_extract(metadata,'$.processing.state')='ready' AND json_extract(metadata,'$.processing.mode')='automatic'))
+      AND json_extract(metadata,'$.processing.next_at')<=? ORDER BY updated_at LIMIT ?`)
+      .bind(time, limit).all<ResourceRow>();
+    return results.map(readResource);
+  }
+
   async ancestors(chat: number, topic: number, start: number, limit: number) {
     const { results } = await this.db.prepare(`WITH RECURSIVE chain(id,depth) AS (
       SELECT ?, 0 UNION ALL SELECT m.reply_to_id, depth + 1 FROM chain
@@ -163,7 +179,8 @@ export class Store {
 
   async publicationJobs(cutoff: number, limit: number) {
     const { results } = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram' AND status = 'approved'
-      AND visibility = 'shared' AND (json_extract(metadata, '$.telegram.publication.status') = 'queued'
+      AND visibility = 'shared' AND ((json_extract(metadata, '$.telegram.publication.status') = 'queued'
+        AND coalesce(json_extract(metadata, '$.telegram.publication.next_at'),0)<=unixepoch())
       OR (json_extract(metadata, '$.telegram.publication.status') = 'sending'
         AND json_extract(metadata, '$.telegram.publication.claimed_at') < ?)) ORDER BY created_at LIMIT ?`)
       .bind(cutoff, limit).all<ResourceRow>();

@@ -1,12 +1,17 @@
 export const kinds = ['repository', 'tool', 'library', 'website', 'skill', 'mcp', 'prompt', 'model',
-  'template', 'tutorial', 'news', 'idea', 'other', 'unknown'] as const;
+  'template', 'tutorial', 'news', 'idea', 'other', 'unknown', 'project', 'technical_tip', 'analysis', 'fact',
+  'humor', 'advertisement'] as const;
 export const categories = {
-  llm_coding: '💡 LLM & Coding',
-  '3d_simulation': '🧊 3D & Simulation',
+  llm_coding: '💡 LLM & Coding (قدیمی)',
+  '3d_simulation': '🧊 3D, Game & Simulation',
   video_audio: '🎬 Video & Audio',
   image_design: '🎨 Image & Design',
   tools_infrastructure: '🛠 Tools & Infrastructure',
-  other: 'سایر',
+  other: '📦 Other',
+  ai_llm: '🧠 AI & LLM',
+  coding_software: '💻 Coding & Software',
+  science_technology: '🔬 Science & Technology',
+  business_economy: '📈 Business & Economy',
 } as const;
 export const linkTypes = ['repository', 'website', 'documentation', 'demo', 'download',
   'package', 'video', 'paper', 'other'] as const;
@@ -18,7 +23,7 @@ export type Attachment = { type: string; file_id: string; file_unique_id?: strin
 export type Entity = { type: string; offset: number; length: number; url?: string };
 export type MessageMeta = {
   entities?: Entity[]; attachments?: Attachment[]; forward_origin?: unknown;
-  protected?: boolean; snapshot?: boolean; service?: boolean; command?: boolean; preview_claimed?: boolean;
+  protected?: boolean; snapshot?: boolean; service?: boolean; command?: boolean; preview_claimed?: boolean; media_group?: string;
 };
 export type Message = {
   chat_id: number; message_id: number; topic_id: number; reply_to_id: number | null;
@@ -28,13 +33,21 @@ export type Message = {
 export type ContextPart = { id: number; date: number; parent: number | null; sender: string | null; start: number; end: number };
 export type Publication = {
   status: 'queued' | 'sending' | 'published' | 'failed' | 'uncertain' | 'skipped';
-  target_topic_id?: number; message_id?: number; info_message_id?: number; error?: string; claimed_at?: number;
+  target_chat_id?: number; target_topic_id?: number; message_id?: number; info_message_id?: number;
+  forwarded_ids?: number[]; error?: string; claimed_at?: number; attempts?: number; next_at?: number;
+};
+export type Processing = {
+  state: 'queued' | 'processing' | 'ready' | 'retry' | 'failed';
+  mode: 'manual' | 'automatic';
+  attempts: number; next_at: number; error?: string;
 };
 export type ResourceMeta = {
   attachments?: Attachment[];
   secondary_categories?: Category[];
+  processing?: Processing;
   telegram?: { chat_id: number; root_id: number; topic_id: number; context_complete: boolean;
-    parts: ContextPart[]; protected?: boolean; notice_command_id?: number; publication?: Publication };
+    parts: ContextPart[]; protected?: boolean; notice_command_id?: number; publication?: Publication; album_ids?: number[];
+    explicit_category?: boolean };
 };
 export type Draft = Fields & { metadata: ResourceMeta; source_message_ids: number[] };
 export type Resource = Draft & {

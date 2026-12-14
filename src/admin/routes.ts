@@ -1,16 +1,19 @@
 import { response } from '../api/routes.ts';
 import { boundedInt, settings, type Env } from '../config.ts';
-import { enrich } from '../ai/provider.ts';
+import { analyze } from '../ai/provider.ts';
 import { extract, normalize } from '../core/extractor.ts';
-import { categories, kinds, linkTypes, positiveId } from '../core/model.ts';
+import { isCategory, isKind, kinds, linkTypes, now, positiveId } from '../core/model.ts';
+import { changeUser, createInvite } from '../core/membership.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
-import { configView, runtimeEnv, savedSettings, saveSettings } from '../core/runtime-settings.ts';
+import { categoryLabels, configView, runtimeEnv, savedSettings, saveSettings } from '../core/runtime-settings.ts';
+import { tagFilter, tagVariants } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
 import { type Store } from '../db/store.ts';
 import { TelegramClient, TelegramFailure } from '../telegram/client.ts';
 import { sourceLinks } from '../telegram/links.ts';
 import { publish } from '../telegram/publication.ts';
 import { beginSession, clearSession, hasSession, requireOrigin } from './session.ts';
+import { adminTags, mergeTags } from './tags.ts';
 
 const sessionResponse = (cookie: string) => Response.json({ ok: true }, {
   headers: { 'set-cookie': cookie, 'cache-control': 'no-store' },
@@ -18,6 +21,11 @@ const sessionResponse = (cookie: string) => Response.json({ ok: true }, {
 const searchable = (column: string) =>
   `lower(replace(replace(replace(${column}, 'ي', 'ی'), 'ك', 'ک'), char(8204), ' '))`;
 const states = ['pending', 'approved', 'rejected'];
+
+async function saveProbe(db: D1Database, service: 'telegram' | 'ai', result: Record<string, unknown>) {
+  await db.prepare('UPDATE app_settings SET service_checks=json_set(service_checks,?,json(?)) WHERE id=1')
+    .bind(`$.${service}`, JSON.stringify({ ...result, checked_at: now() })).run();
+}
 
 export async function panelApi(request: Request, env: Env, store: Store) {
   const url = new URL(request.url);
@@ -27,7 +35,41 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (path === 'login' && method === 'POST') return sessionResponse(await beginSession(request, env));
   if (path === 'logout' && method === 'POST') return sessionResponse(clearSession());
   if (!await hasSession(request, env)) return response({ error: 'ابتدا وارد پنل شوید.' }, 401);
-  if (path === 'session' && method === 'GET') return response({ categories, kinds, linkTypes });
+  if (path === 'session' && method === 'GET') return response({ categories: categoryLabels(await runtimeEnv(env)), kinds, linkTypes });
+  if (path === 'users' && method === 'GET') {
+    const config = settings(await runtimeEnv(env));
+    const { results } = await env.DB.prepare(`SELECT telegram_id, name, username, role, active, updated_at
+      FROM bot_users ORDER BY updated_at DESC LIMIT 200`).all<{ telegram_id: number; role: string; active: number }>();
+    const registered = results.map((item) => config.admins.has(item.telegram_id) ? { ...item, role: 'owner', active: 1 } : item);
+    for (const id of config.admins) if (!registered.some((item) => item.telegram_id === id)) {
+      registered.unshift({ telegram_id: id, role: 'owner', active: 1 });
+    }
+    return response({ items: registered });
+  }
+  const identity = /^users\/([1-9]\d{0,15})$/.exec(path);
+  if (identity && method === 'PATCH') {
+    const input = await jsonObject(request, 3000);
+    await changeUser(env.DB, settings(await runtimeEnv(env)), Number(identity[1]), input.role, input.active);
+    return response({ ok: true });
+  }
+  if (path === 'invites' && method === 'GET') {
+    const { results } = await env.DB.prepare('SELECT id,remaining,expires_at,created_at,revoked_at FROM bot_invites ORDER BY created_at DESC LIMIT 100').all();
+    return response({ items: results });
+  }
+  if (path === 'invites' && method === 'POST') {
+    const body = await jsonObject(request, 3000);
+    return response(await createInvite(env.DB, body.hours, body.uses), 201);
+  }
+  const invite = /^invites\/([a-f0-9-]{36})$/.exec(path);
+  if (invite && method === 'DELETE') {
+    await env.DB.prepare('UPDATE bot_invites SET revoked_at=? WHERE id=? AND revoked_at IS NULL').bind(now(), invite[1]).run();
+    return response({ ok: true });
+  }
+  if (path === 'tags' && method === 'GET') return response({ items: await adminTags(store, (url.searchParams.get('q') ?? '').slice(0, 48)) });
+  if (path === 'tags/merge' && method === 'POST') {
+    const body = await jsonObject(request, 3000);
+    return response(await mergeTags(store, body, body.apply === true));
+  }
   if (path === 'settings') {
     if (method === 'GET') {
       const saved = await savedSettings(env);
@@ -40,35 +82,61 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   }
   if (path === 'status' && method === 'GET') {
     const active = await runtimeEnv(env);
-    const [library, cache] = await env.DB.batch([
+    const [library, cache, users, processing, errors, checks, failed] = await env.DB.batch([
       env.DB.prepare('SELECT status, count(*) AS total FROM resources GROUP BY status'),
       env.DB.prepare('SELECT count(*) AS total, max(created_at) AS latest FROM messages'),
+      env.DB.prepare("SELECT count(*) AS total FROM bot_users WHERE active=1 AND role IN ('contributor','admin') AND telegram_id NOT IN (SELECT value FROM json_each(?))")
+        .bind(JSON.stringify([...settings(active).admins])),
+      env.DB.prepare(`SELECT json_extract(metadata,'$.processing.state') AS state,count(*) AS total FROM resources
+        WHERE status='pending' AND json_extract(metadata,'$.processing.state') IS NOT NULL GROUP BY state`),
+      env.DB.prepare(`SELECT id,title,status, json_extract(metadata,'$.processing.error') AS processing,
+        json_extract(metadata,'$.telegram.publication.status') AS publication,
+        json_extract(metadata,'$.telegram.publication.error') AS delivery
+        FROM resources WHERE json_extract(metadata,'$.processing.error') IS NOT NULL OR
+        json_extract(metadata,'$.telegram.publication.error') IS NOT NULL ORDER BY updated_at DESC LIMIT 20`),
+      env.DB.prepare('SELECT service_checks FROM app_settings WHERE id=1'),
+      env.DB.prepare(`SELECT count(*) FILTER(WHERE json_extract(metadata,'$.processing.state')='failed') AS processing,
+        count(*) FILTER(WHERE json_extract(metadata,'$.telegram.publication.status') IN ('failed','uncertain')) AS publication
+        FROM resources`),
     ]);
     return response({ database: 'ok', library: library.results, cache: cache.results[0],
       telegram_configured: Boolean(active.TELEGRAM_BOT_TOKEN && active.TELEGRAM_WEBHOOK_SECRET),
       ai_enabled: active.AI_ENABLED === 'true', ai_configured: Boolean(active.AI_API_KEY && active.AI_MODEL && active.AI_BASE_URL),
-      ai_model: active.AI_MODEL ?? null });
+      ai_model: active.AI_MODEL ?? null, processing: processing.results, errors: errors.results,
+      service_checks: JSON.parse((checks.results[0] as { service_checks?: string } | undefined)?.service_checks ?? '{}'),
+      failed: failed.results[0],
+      authorized_users: Number((users.results[0] as { total?: number } | undefined)?.total ?? 0) + settings(active).admins.size });
   }
   if (path === 'probe' && method === 'POST') {
     const active = await runtimeEnv(env);
     const body = await jsonObject(request, 1024);
     if (body.service === 'telegram') {
-      if (!active.TELEGRAM_BOT_TOKEN) throw new InputError('توکن تلگرام تنظیم نشده است.');
+      if (!active.TELEGRAM_BOT_TOKEN) {
+        await saveProbe(env.DB, 'telegram', { connected: false, error: 'telegram_token_missing' });
+        throw new InputError('توکن تلگرام تنظیم نشده است.');
+      }
       try {
         const client = new TelegramClient(active.TELEGRAM_BOT_TOKEN);
         const info = await client.call('getWebhookInfo', {}) as { url?: string; pending_update_count?: number; last_error_date?: number };
-        return response({ connected: Boolean(info.url), matches: info.url === `${url.origin}/telegram/webhook`,
-          pending: info.pending_update_count ?? 0, last_error_at: info.last_error_date ?? null });
+        const result = { connected: Boolean(info.url), matches: info.url === `${url.origin}/telegram/webhook`,
+          pending: info.pending_update_count ?? 0, last_error_at: info.last_error_date ?? null };
+        await saveProbe(env.DB, 'telegram', result);
+        return response(result);
       } catch (error) {
-        if (error instanceof TelegramFailure) throw new InputError(error.reason, 502);
+        if (error instanceof TelegramFailure) {
+          await saveProbe(env.DB, 'telegram', { connected: false, error: error.reason });
+          throw new InputError(error.reason, 502);
+        }
         throw error;
       }
     }
     if (body.service === 'ai') {
       const content = 'Excalidraw is a tool for drawing software architecture diagrams. Summarize the described tool.';
       const draft = { ...extract([{ text: content, metadata: {} }], content, []), metadata: {}, source_message_ids: [] };
-      const result = await enrich(draft, active, false);
-      return response({ connected: Boolean(result.summary), model: active.AI_MODEL ?? null });
+      const { draft: analyzed, error } = await analyze(draft, active, false);
+      const result = { connected: Boolean(analyzed.summary), model: active.AI_MODEL ?? null, error };
+      await saveProbe(env.DB, 'ai', result);
+      return response(result);
     }
     throw new InputError('سرویس معتبر نیست.');
   }
@@ -79,11 +147,38 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (path === 'resources' && method === 'GET') {
     const state = url.searchParams.get('status') || '';
     if (state && !states.includes(state)) throw new InputError('وضعیت معتبر نیست.');
+    const conditions = ["(?='' OR status=?)",
+      `(?='' OR instr(${searchable("title || ' ' || coalesce(summary,'') || ' ' || content || ' ' || topics || ' ' || links")},?)>0)`];
+    const values: (string | number)[] = [state, state, query, query];
+    for (const [param, sql, valid] of [
+      ['category', 'category=?', isCategory],
+      ['related', "EXISTS(SELECT 1 FROM json_each(resources.metadata,'$.secondary_categories') WHERE value=?)", isCategory],
+      ['kind', 'kind=?', isKind],
+      ['publication', "json_extract(metadata,'$.telegram.publication.status')=?", (value: string) =>
+        ['queued','sending','published','failed','uncertain','skipped'].includes(value)],
+    ] as const) {
+      const value = url.searchParams.get(param);
+      if (value) {
+        if (!valid(value)) throw new InputError('فیلتر معتبر نیست.');
+        conditions.push(sql);
+        values.push(value);
+      }
+    }
+    const tag = url.searchParams.get('tag');
+    if (tag) { conditions.push(tagFilter); values.push(JSON.stringify(tagVariants(tag.slice(0, 48)))); }
+    for (const [key, sql, delta] of [['from','created_at>=?',0],['to','created_at<?',86400]] as const) {
+      const value = url.searchParams.get(key);
+      if (!value) continue;
+      const start = Date.parse(`${value}T00:00:00Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(start) || new Date(start).toISOString().slice(0,10) !== value) {
+        throw new InputError('تاریخ معتبر نیست.');
+      }
+      conditions.push(sql); values.push(Math.floor(start / 1000) + delta);
+    }
     const page = await env.DB.prepare(`SELECT id, title, kind, category, topics, source, status, revision, created_at, updated_at,
       json_extract(metadata, '$.telegram.publication.status') AS publication
-      FROM resources WHERE (? = '' OR status = ?) AND (? = '' OR
-        instr(${searchable("title || ' ' || content || ' ' || topics")}, ?) > 0)
-      ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).bind(state, state, query, query, limit + 1, offset).all();
+      FROM resources WHERE ${conditions.join(' AND ')}
+      ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).bind(...values, limit + 1, offset).all();
     return response({ items: page.results.slice(0, limit), next: page.results.length > limit ? offset + limit : null });
   }
   if (path === 'resources' && method === 'POST') {
@@ -107,7 +202,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     return response({ deleted: result.meta.changes === 1 });
   }
 
-  const detail = /^resources\/([a-f0-9-]{36})(?:\/(review|retry))?$/.exec(path);
+  const detail = /^resources\/([a-f0-9-]{36})(?:\/(review|retry|analyze))?$/.exec(path);
   if (!detail) return response({ error: 'یافت نشد.' }, 404);
   const resource = await store.resource(detail[1]);
   if (!resource) return response({ error: 'منبع یافت نشد.' }, 404);
@@ -132,10 +227,27 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   }
   const active = await runtimeEnv(env);
   const config = settings(active);
+  if (detail[2] === 'analyze') {
+    const draft = resource.pending_update ?? resource;
+    if (active.AI_ENABLED !== 'true') throw new InputError('پردازش AI در تنظیمات غیرفعال است.', 409);
+    const result = await analyze(draft, active, resource.visibility === 'internal');
+    if (result.error) {
+      if (resource.status !== 'approved') await store.stage(resource, { ...draft, metadata: { ...draft.metadata,
+        processing: { state: 'failed', mode: 'manual', attempts: 1, next_at: 0, error: result.error },
+      } });
+      throw new InputError(`پردازش AI ناموفق بود (${result.error}).`, 502);
+    }
+    if (result.draft === draft) throw new InputError('پردازش AI برای این محتوا در دسترس نیست.', 409);
+    const next = await store.stage(resource, { ...result.draft, metadata: { ...result.draft.metadata,
+      processing: { state: 'ready', mode: 'manual', attempts: 1, next_at: 0 },
+    } });
+    if (!next) throw new InputError('منبع تغییر کرده است. دوباره بازش کنید.', 409);
+    return response(next);
+  }
   if (detail[2] === 'retry') {
     const state = resource.metadata.telegram?.publication;
     if (!state || state.status !== 'failed') throw new InputError('برای این مورد تلاش مجدد در دسترس نیست.', 409);
-    const next = await store.publication(resource, { ...state, status: 'queued', error: undefined });
+    const next = await store.publication(resource, { ...state, status: 'queued', error: undefined, attempts: 0, next_at: undefined });
     if (!next) throw new InputError('وضعیت انتشار تغییر کرده است.', 409);
     if (active.TELEGRAM_BOT_TOKEN) await publish(store, next, new TelegramClient(active.TELEGRAM_BOT_TOKEN), config);
     return response(await store.resource(resource.id));

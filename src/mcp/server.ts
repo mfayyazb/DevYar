@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { auth, response } from '../api/routes.ts';
 import type { Env } from '../config.ts';
 import type { Store } from '../db/store.ts';
-import { categories, kinds } from '../core/model.ts';
+import { isCategory, kinds } from '../core/model.ts';
+import { categoryLabels, runtimeEnv } from '../core/runtime-settings.ts';
 import { isShared, listTopics, search, sharedView } from '../core/search.ts';
 
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
@@ -20,8 +21,8 @@ export async function mcp(request: Request, env: Env, store: Store) {
   server.registerTool('search_resources', {
     description: 'Find approved shared DevYar resources. Search Persian or English with optional filters.',
     annotations: readOnlyHint,
-    inputSchema: { query: z.string().max(300).optional(), category: z.enum(['llm_coding', '3d_simulation', 'video_audio',
-      'image_design', 'tools_infrastructure', 'other']).optional(), kind: z.enum(kinds).optional(),
+    inputSchema: { query: z.string().max(300).optional(), category: z.string().refine(isCategory).optional(),
+      category_scope: z.enum(['primary','related']).optional(), kind: z.enum(kinds).optional(),
     topics: z.array(z.string().max(48)).max(20).optional(), has_repository: z.boolean().optional(),
     has_website: z.boolean().optional(), limit: recentLimit },
   }, async (args) => {
@@ -38,7 +39,7 @@ export async function mcp(request: Request, env: Env, store: Store) {
     return result(sharedView(resource));
   });
   server.registerTool('list_categories', { description: 'List DevYar categories.', annotations: readOnlyHint },
-    async () => result(categories));
+    async () => result(categoryLabels(await runtimeEnv(env))));
   server.registerTool('list_topics', { description: 'List topics in the shared library.', annotations: readOnlyHint },
     async () => result(await listTopics(store)));
   server.registerTool('list_recent_resources', {

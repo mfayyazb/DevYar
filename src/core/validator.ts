@@ -1,5 +1,5 @@
 import { isCategory, isKind, isLinkType, type Fields, type Link } from './model.ts';
-import { httpUrl, linkKey, topicName } from './extractor.ts';
+import { httpUrl, linkKey, uniqueTags } from './extractor.ts';
 
 export class InputError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -45,7 +45,7 @@ export function fields(base: Fields, data: Record<string, unknown>): Fields {
   let topics = base.topics;
   if (data.topics !== undefined) {
     if (!Array.isArray(data.topics) || data.topics.length > 30) throw new InputError('Invalid topics');
-    topics = [...new Set(data.topics.map((topic) => topicName(optionalString(topic, 48, 'topic') ?? '')).filter(Boolean))];
+    topics = uniqueTags(data.topics.map((topic) => optionalString(topic, 48, 'topic') ?? ''));
   }
   let links = base.links;
   if (data.links !== undefined) {

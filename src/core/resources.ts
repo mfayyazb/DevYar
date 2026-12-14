@@ -1,7 +1,7 @@
 import type { Settings } from '../config.ts';
 import type { Store } from '../db/store.ts';
 import { extract, normalize } from './extractor.ts';
-import { isCategory, isId, resourceCategories, type Category, type Draft, type Publication, type Resource } from './model.ts';
+import { isCategory, isId, type Category, type Draft, type Publication, type Resource } from './model.ts';
 import { fields, InputError, optionalString } from './validator.ts';
 
 function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
@@ -10,7 +10,7 @@ function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
   let secondary = draft.metadata.secondary_categories?.filter((item) => item !== category);
   if (data.categories !== undefined) {
     if (!Array.isArray(data.categories) || data.categories.length > 5 ||
-        data.categories.some((item) => !isCategory(item) || item === 'other')) {
+        data.categories.some((item, index) => !isCategory(item) || (item === 'other' && index !== 0))) {
       throw new InputError('Invalid categories');
     }
     const [main = 'other', ...others] = [...new Set(data.categories as Category[])];
@@ -58,14 +58,35 @@ export function revisionMatches(resource: Resource, value: unknown) {
 }
 
 export function publicationTopic(draft: Draft, config: Settings) {
-  return resourceCategories(draft).map((key) => config.topics.get(key)).find((topic) => topic !== undefined);
+  return publicationTarget(draft, config)?.topic;
 }
 
-export function publicationFor(resource: Resource, config: Settings, libraryOnly: boolean): Publication | undefined {
+export function publicationTarget(draft: Draft, config: Settings) {
+  const source = draft.metadata.telegram;
+  const destination = config.destinations.get(draft.category);
+  if (!source || !destination?.enabled || source.protected || !config.publication ||
+      config.internal.has(source.topic_id) || (draft.kind === 'advertisement' && !config.ads)) return undefined;
+  const chat = destination.chat ?? source.chat_id;
+  if (config.chats.has(chat) && config.internal.has(destination.topic)) return undefined;
+  return { chat, topic: destination.topic };
+}
+
+export function publicationFor(resource: Resource, config: Settings, libraryOnly: boolean, automatic = false): Publication | undefined {
   const draft = resource.pending_update ?? resource;
   if (!draft.metadata.telegram) return undefined;
-  if (resource.visibility === 'internal' || draft.metadata.telegram.protected || libraryOnly) return { status: 'skipped' };
-  const topic = publicationTopic(draft, config);
-  if (!topic) throw new InputError('ابتدا دسته‌بندی مقصد را مشخص کنید یا فقط در کتابخانه ثبت کنید.');
-  return { status: 'queued', target_topic_id: topic };
+  if (resource.visibility === 'internal' || draft.metadata.telegram.protected || libraryOnly || !config.publication) {
+    return { status: 'skipped' };
+  }
+  if (draft.kind === 'advertisement' && !config.ads) return { status: 'skipped', error: 'ads_disabled' };
+  if (automatic && draft.category === 'other' && !config.publishOther) {
+    return { status: 'skipped', error: 'uncategorized' };
+  }
+  const target = publicationTarget(draft, config);
+  if (!target) {
+    const destination = config.destinations.get(draft.category);
+    if (automatic) return { status: 'skipped', error: !destination ? 'destination_missing' :
+      destination.enabled ? 'destination_restricted' : 'destination_disabled' };
+    throw new InputError('تاپیک دستهٔ اصلی را تنظیم کنید یا فقط در کتابخانه ثبت کنید.');
+  }
+  return { status: 'queued', target_chat_id: target.chat, target_topic_id: target.topic };
 }

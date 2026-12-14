@@ -9,6 +9,7 @@ export type TelegramMessage = {
   from?: User; sender_chat?: Chat; text?: string; caption?: string;
   entities?: Entity[]; caption_entities?: Entity[]; reply_to_message?: TelegramMessage; date: number; edit_date?: number;
   forward_origin?: unknown; has_protected_content?: boolean; external_reply?: unknown;
+  media_group_id?: string;
   forum_topic_created?: unknown; forum_topic_edited?: unknown; forum_topic_closed?: unknown;
   forum_topic_reopened?: unknown; general_forum_topic_hidden?: unknown; general_forum_topic_unhidden?: unknown;
   document?: Media; photo?: Media[]; video?: Media; animation?: Media; voice?: Media; audio?: Media;
@@ -72,6 +73,7 @@ export function cached(message: TelegramMessage, config: Settings, snapshot = fa
       entities: entitiesOf(message), attachments: mediaOf(message),
       forward_origin: typeof forward === 'string' && forward.length <= 2500 ? message.forward_origin : undefined,
       protected: message.has_protected_content === true, snapshot: snapshot || undefined,
+      media_group: typeof message.media_group_id === 'string' ? clipped(message.media_group_id, 64) : undefined,
       service: system(message) || undefined,
       command: mentioned(message, config) || /^\/[a-z_]+(?:@\w+)?(?:\s|$)/i.test(textOf(message)) || undefined,
     },

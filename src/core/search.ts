@@ -5,6 +5,11 @@ import { isCategory, isKind, resourceCategories, type Resource } from './model.t
 import { InputError } from './validator.ts';
 
 const shared = "status = 'approved' AND visibility = 'shared'";
+export const tagSql = (column: string) => `trim(lower(replace(replace(replace(replace(replace(${column},
+  'ي','ی'),'ك','ک'),char(8204),' '),'_',' '),'-',' ')))`;
+export const tagVariants = (value: string) => [...new Set(searchAliases(value).map((tag) => tag.replace(/[-_]/g, ' ')))];
+export const tagFilter = `EXISTS(SELECT 1 FROM json_each(resources.topics) item
+  JOIN json_each(?) term ON ${tagSql('item.value')}=term.value)`;
 export const isShared = (resource: Resource) => resource.status === 'approved' && resource.visibility === 'shared';
 export function sharedView(resource: Resource) {
   const { id, title, content, summary, category, kind, topics, links, source, created_at, updated_at } = resource;
@@ -18,6 +23,7 @@ export async function search(store: Store, params: URLSearchParams) {
   const tokens = searchAliases(q).length > 1 ? [q] : q.split(' ').filter(Boolean).slice(0, 10);
   const kind = params.get('kind');
   const category = params.get('category');
+  const categoryScope = params.get('category_scope');
   if ((kind && !isKind(kind)) || (category && !isCategory(category))) throw new InputError('Invalid kind or category');
   const limit = boundedInt(params.get('limit'), 20, 1, 100);
   const offset = boundedInt(params.get('offset'), 0, 0, 100000);
@@ -25,9 +31,11 @@ export async function search(store: Store, params: URLSearchParams) {
   const where: string[] = [shared];
   const args: (string | number)[] = [];
   if (category) {
-    where.push(`(category = ? OR EXISTS
-      (SELECT 1 FROM json_each(resources.metadata, '$.secondary_categories') WHERE value = ?))`);
-    args.push(category, category);
+    const related = `EXISTS (SELECT 1 FROM json_each(resources.metadata, '$.secondary_categories') WHERE value = ?)`;
+    where.push(categoryScope === 'primary' ? 'category = ?' :
+      categoryScope === 'related' ? related : `(category = ? OR ${related})`);
+    args.push(category);
+    if (categoryScope !== 'primary' && categoryScope !== 'related') args.push(category);
   }
   if (kind) {
     where.push('kind = ?');
@@ -51,10 +59,9 @@ export async function search(store: Store, params: URLSearchParams) {
     where.push(`created_at ${operator} ?`);
     args.push(time / 1000 + (day && name === 'to' ? 86400 : 0));
   }
-  if (topics.length) {
-    where.push(`NOT EXISTS (SELECT 1 FROM json_each(?) incoming
-      WHERE NOT EXISTS (SELECT 1 FROM json_each(resources.topics) item WHERE item.value = incoming.value))`);
-    args.push(JSON.stringify(topics));
+  for (const tag of topics) {
+    where.push(tagFilter);
+    args.push(JSON.stringify(tagVariants(tag)));
   }
 
   const cleaned = (column: string) => `lower(replace(replace(replace(replace(replace(replace(

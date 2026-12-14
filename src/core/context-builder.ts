@@ -6,26 +6,30 @@ import type { Settings } from '../config.ts';
 type Context = {
   root: number; topic: number; chat: number; complete: boolean;
   rows: Message[]; previous: Resource | null;
+  albumIds?: number[];
 };
 
 export async function buildContext(store: Store, chat: number, topic: number, start: number, config: Settings): Promise<Context> {
   const chain = await store.ancestors(chat, topic, start, config.maxMessages);
   const tail = chain.findLast((item) => !item.metadata.service);
-  const earlier = await store.previousContext(chat, topic, [start, ...chain.filter((item) => !item.metadata.service).map((item) => item.message_id)]);
-  const root = earlier?.metadata.telegram?.root_id ?? tail?.message_id ?? start;
+  const album = tail?.metadata.media_group ? await store.album(chat, topic, tail.metadata.media_group) : [];
+  const earlier = await store.previousContext(chat, topic, [start, ...[...chain, ...album]
+    .filter((item) => !item.metadata.service).map((item) => item.message_id)]);
+  const root = earlier?.metadata.telegram?.root_id ?? album[0]?.message_id ?? tail?.message_id ?? start;
   const isMissing = !tail || tail.metadata.snapshot ||
     (tail.reply_to_id !== null && !chain.some((row) => row.message_id === tail?.reply_to_id));
-  const rootExists = chain.some((row) => row.message_id === root && !row.metadata.snapshot);
+  const rootExists = [...chain, ...album].some((row) => row.message_id === root && !row.metadata.snapshot);
   let complete = !isMissing && rootExists;
   const remaining = await store.descendants(chat, topic, root, config.maxMessages + 1);
   const rows = new Map<number, Message>();
-  for (const row of [...remaining, ...chain]) {
+  for (const row of [...remaining, ...chain, ...album]) {
     if (row.metadata.command || row.metadata.service) continue;
     rows.set(row.message_id, row);
     if (row.metadata.snapshot) complete = false;
   }
   if (rows.size > config.maxMessages) complete = false;
-  return { root, topic, chat, complete, rows: [...rows.values()].sort((a, b) => a.created_at - b.created_at || a.message_id - b.message_id), previous: earlier };
+  return { root, topic, chat, complete, rows: [...rows.values()].sort((a, b) => a.created_at - b.created_at || a.message_id - b.message_id),
+    previous: earlier, albumIds: album.length ? album.map((row) => row.message_id) : undefined };
 }
 
 export function contextDraft(context: Context, commandId: number, config: Settings, explicit?: Category): Draft | null {
@@ -76,7 +80,8 @@ export function contextDraft(context: Context, commandId: number, config: Settin
   const snapshot = ordered.map(({ part, text }) => ({
     text, metadata: accepted.find((message) => message.message_id === part.id)?.metadata ?? {},
   }));
-  const category = [...config.topics].find(([, id]) => id === context.topic)?.[0];
+  const category = [...config.destinations].find(([key, target]) => key !== 'other' &&
+    target.enabled && target.topic === context.topic && (target.chat ?? context.chat) === context.chat)?.[0];
   const { secondaryCategories, ...fields } = extract(snapshot, combined, attachments, explicit, category);
   const primary = explicit ?? base?.category ?? fields.category;
   const extraCategories = (base ? resourceCategories(base) : [fields.category, ...secondaryCategories])
@@ -94,6 +99,8 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     metadata: { attachments, secondary_categories: extraCategories.length ? extraCategories : undefined, telegram: {
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
       parts: ordered.map(({ part }) => part), context_complete: complete, notice_command_id: commandId,
+      album_ids: context.albumIds ?? baseMeta?.album_ids,
+      explicit_category: Boolean(explicit || category || baseMeta?.explicit_category),
       protected: Boolean(baseMeta?.protected || accepted.some((row) => row.metadata.protected)),
     } },
   };

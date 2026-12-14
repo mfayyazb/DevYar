@@ -1,10 +1,9 @@
 import { secretMatches, settings, type Env } from '../config.ts';
 import { Store, readResource, type ResourceRow } from '../db/store.ts';
-import { categories } from '../core/model.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { isShared, listTopics, search, sharedView } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
-import { runtimeEnv } from '../core/runtime-settings.ts';
+import { categoryLabels, runtimeEnv } from '../core/runtime-settings.ts';
 
 export const response = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
@@ -13,9 +12,9 @@ export const auth = (request: Request, token?: string) =>
 
 function exportCsv(items: Awaited<ReturnType<typeof search>>['items']) {
   const clean = (value: string) => `"${(/^[\s\u0000-\u0020]*[=+@-]|^[\t\r\n]/u.test(value) ? "'" + value : value).replaceAll('"', '""')}"`;
-  return ['id,title,content,summary,kind,category,topics,links,created_at', ...items.map((item) =>
+  return ['id,title,content,summary,kind,category,topics,links,created_at,categories', ...items.map((item) =>
     [item.id, item.title, item.content, item.summary ?? '', item.kind, item.category, JSON.stringify(item.topics),
-      JSON.stringify(item.links), new Date(item.created_at * 1000).toISOString()].map(clean).join(','))].join('\r\n');
+      JSON.stringify(item.links), new Date(item.created_at * 1000).toISOString(), JSON.stringify(item.categories)].map(clean).join(','))].join('\r\n');
 }
 
 export async function api(request: Request, env: Env, store: Store) {
@@ -64,7 +63,7 @@ export async function api(request: Request, env: Env, store: Store) {
   switch (route) {
     case 'resources':
     case 'search': return response(await search(store, url.searchParams));
-    case 'categories': return response(categories);
+    case 'categories': return response(categoryLabels(await runtimeEnv(env)));
     case 'topics': return response(await listTopics(store));
     case 'export': {
       const result = await search(store, url.searchParams);

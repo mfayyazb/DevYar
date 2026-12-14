@@ -1,5 +1,5 @@
 import { settings, type Env } from '../config.ts';
-import { now } from './model.ts';
+import { categories, isCategory, now } from './model.ts';
 import { InputError, object } from './validator.ts';
 
 const numeric = {
@@ -11,6 +11,9 @@ export const configDefaults = {
   DISCUSSION_TOPIC_IDS: '1', INTERNAL_TOPIC_IDS: '', MESSAGE_RETENTION_DAYS: '30',
   CONTEXT_MAX_MESSAGES: '40', CONTEXT_MAX_CHARS: '24000', AI_ENABLED: 'false',
   AI_BASE_URL: '', AI_MODEL: '', AI_TIMEOUT_MS: '2500', AI_MAX_INPUT_CHARS: '8000', AI_MAX_OUTPUT_TOKENS: '300',
+  APPROVAL_MODE: 'manual', CAPTURE_ENABLED: 'true', PUBLISH_TELEGRAM: 'true', PUBLISH_TAGS: 'false',
+  PUBLISH_SILENT: 'false', PUBLISH_ADS: 'false', PUBLISH_OTHER: 'false', CAPTURE_NOTICE: 'message', AI_LANGUAGE: 'fa',
+  SYSTEM_CHAT_ID: '', SYSTEM_THREAD_ID: '', CATEGORY_LABELS: '{}',
 } as const;
 type ConfigKey = keyof typeof configDefaults;
 type Overrides = Partial<Record<ConfigKey, string>>;
@@ -35,6 +38,11 @@ export async function runtimeEnv(env: Env): Promise<Env> {
 export function configView(env: Env) {
   return Object.fromEntries(configKeys.map((key) => [key, env[key] ?? configDefaults[key]]));
 }
+export function categoryLabels(env: Env) {
+  const parsed = JSON.parse(env.CATEGORY_LABELS || '{}');
+  return { ...categories, ...Object.fromEntries(Object.entries(parsed).filter(([key, value]) =>
+    isCategory(key) && typeof value === 'string')) } as typeof categories;
+}
 
 export async function saveSettings(env: Env, raw: unknown, revision: unknown) {
   if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 1) throw new InputError('نسخهٔ تنظیمات معتبر نیست.');
@@ -54,7 +62,21 @@ export async function saveSettings(env: Env, raw: unknown, revision: unknown) {
         (name === 'ALLOWED_CHAT_IDS' ? Number(id) >= 0 : Number(id) <= 0);
     })) throw new InputError(`شناسه‌های ${name} معتبر نیستند.`);
     if (name === 'BOT_USERNAME' && !/^@?[a-zA-Z0-9_]{5,32}$/.test(value)) throw new InputError('نام بات معتبر نیست.');
-    if (name === 'AI_ENABLED' && !['true', 'false'].includes(value)) throw new InputError('وضعیت AI معتبر نیست.');
+    if (['AI_ENABLED','CAPTURE_ENABLED','PUBLISH_TELEGRAM','PUBLISH_TAGS','PUBLISH_SILENT','PUBLISH_ADS','PUBLISH_OTHER'].includes(name) &&
+      !['true', 'false'].includes(value)) throw new InputError(`وضعیت ${name} معتبر نیست.`);
+    if (name === 'APPROVAL_MODE' && !['manual','automatic'].includes(value)) throw new InputError('حالت تأیید معتبر نیست.');
+    if (name === 'CAPTURE_NOTICE' && !['message','reaction','none'].includes(value)) throw new InputError('نوع اعلان معتبر نیست.');
+    if (name === 'AI_LANGUAGE' && !['fa','en'].includes(value)) throw new InputError('زبان معتبر نیست.');
+    if (name === 'SYSTEM_CHAT_ID' && value && !/^-[1-9]\d{0,14}$/.test(value)) throw new InputError('شناسهٔ گروه هشدار معتبر نیست.');
+    if (name === 'SYSTEM_THREAD_ID' && value && !/^[1-9]\d{0,14}$/.test(value)) throw new InputError('شناسهٔ تاپیک هشدار معتبر نیست.');
+    if (name === 'CATEGORY_LABELS') {
+      try {
+        const parsed = object(JSON.parse(value));
+        if (Object.entries(parsed).some(([key, label]) => !isCategory(key) || typeof label !== 'string' || !label.trim() || label.length > 70)) {
+          throw new Error('Invalid category label');
+        }
+      } catch { throw new InputError('نام دسته‌ها معتبر نیست.'); }
+    }
     if (name === 'AI_MODEL' && value && !/^[\w@./:-]{1,120}$/.test(value)) throw new InputError('نام مدل معتبر نیست.');
     if (name === 'AI_BASE_URL' && value) {
       let url: URL;
