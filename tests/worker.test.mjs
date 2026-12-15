@@ -116,8 +116,8 @@ async function update(data, secret = env.TELEGRAM_WEBHOOK_SECRET) {
   return webhook(req, env, store, fixture);
 }
 const message = (msg) => update({ message: msg });
-const review = (resource, action = 'a', sender = admin) => update({ callback_query: {
-  id: 'test-callback', from: sender, message: wire(899, resource.metadata.telegram.topic_id),
+const review = (resource, action = 'a', sender = admin, previewId = 899) => update({ callback_query: {
+  id: 'test-callback', from: sender, message: wire(previewId, resource.metadata.telegram.topic_id),
   data: `d:${resource.id}:${resource.revision.toString(36)}:${action}`,
 } });
 async function submit(input, key, token = env.API_WRITE_TOKEN) {
@@ -450,7 +450,17 @@ test('AI proposes one of the nine kinds in Telegram and the panel, and a manual 
   const root = wire(961, 10, content);
   await message(root);
   await message(reply(962, root, '@DevYar_bot'));
-  assert.equal((await draftBy(961)).kind, 'tutorial');
+  const suggested = await draftBy(961);
+  assert.equal(suggested.kind, 'tutorial');
+  const preview = calls.find(({ method }) => method === 'sendMessage');
+  assert.match(preview.args.text, /^نوع مطلب: آموزش یا مرجع$/mu);
+  const previewId = await env.DB.prepare("SELECT message_id FROM messages WHERE json_extract(metadata,'$.preview.id')=?")
+    .bind(suggested.id).first('message_id');
+  await review(suggested, 'y0', member, previewId);
+  const editedPreview = calls.find(({ method }) => method === 'editMessageText');
+  assert.equal(editedPreview.args.message_id, previewId);
+  assert.match(editedPreview.args.text, /^نوع مطلب: ابزار یا برنامه$/mu);
+  assert.equal(calls.filter(({ method }) => method === 'sendMessage').length, 1);
 
   const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
   const session = await (await panel('session', 'GET', undefined, cookie)).json();

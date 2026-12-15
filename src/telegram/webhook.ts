@@ -53,6 +53,7 @@ async function preview(store: Store, config: Settings, resource: Resource, clien
   const subjects = catalog.subjects.filter(({ id }) => draft.metadata.subject_ids?.includes(id)).map(({ name }) => name);
   const text = [
     draft.title,
+    `نوع مطلب: ${kindLabels[draft.kind]}`,
     primary ? `تاپیک اصلی: ${primary}` : '',
     secondary.length ? `تاپیک‌های فرعی: ${secondary.join('، ')}` : '',
     subjects.length ? `موضوعات: ${subjects.join('، ')}` : '',
