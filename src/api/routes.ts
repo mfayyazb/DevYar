@@ -4,6 +4,7 @@ import { edit, publicationFor, revisionMatches, submit } from '../core/resources
 import { isShared, listTopics, search, sharedView } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
 import { categoryLabels, runtimeEnv } from '../core/runtime-settings.ts';
+import { taxonomy } from '../core/taxonomy.ts';
 
 export const response = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
@@ -12,10 +13,11 @@ export const auth = (request: Request, token?: string) =>
 
 function exportCsv(items: Awaited<ReturnType<typeof search>>['items']) {
   const clean = (value: string) => `"${(/^[\s\u0000-\u0020]*[=+@-]|^[\t\r\n]/u.test(value) ? "'" + value : value).replaceAll('"', '""')}"`;
-  return ['id,title,content,summary,kind,category,topics,links,created_at,categories,kinds', ...items.map((item) =>
+  return ['id,title,content,summary,kind,category,topics,links,created_at,categories,kinds,channel,primary_topic_id,secondary_topic_ids,subject_ids', ...items.map((item) =>
     [item.id, item.title, item.content, item.summary ?? '', item.kind, item.category, JSON.stringify(item.topics),
       JSON.stringify(item.links), new Date(item.created_at * 1000).toISOString(), JSON.stringify(item.categories),
-      JSON.stringify(item.kinds)].map(clean).join(','))].join('\r\n');
+      JSON.stringify(item.kinds), item.channel ?? '', String(item.primary_topic_id ?? ''),
+      JSON.stringify(item.secondary_topic_ids), JSON.stringify(item.subject_ids)].map(clean).join(','))].join('\r\n');
 }
 
 export async function api(request: Request, env: Env, store: Store) {
@@ -47,7 +49,7 @@ export async function api(request: Request, env: Env, store: Store) {
     if (operation[2] === 'review') {
       if (data.decision !== 'approve' && data.decision !== 'reject') throw new InputError('Invalid decision');
       const publication = data.decision === 'approve' && !resource.metadata.telegram?.publication
-        ? publicationFor(resource, settings(await runtimeEnv(env)), data.library_only === true) : undefined;
+        ? await publicationFor(resource, settings(await runtimeEnv(env)), store.db, data.library_only === true) : undefined;
       const next = await store.review(resource, 'api-admin', data.decision, publication);
       return next ? response(next) : response({ error: 'Review changed' }, 409);
     }
@@ -66,6 +68,11 @@ export async function api(request: Request, env: Env, store: Store) {
     case 'search': return response(await search(store, url.searchParams));
     case 'categories': return response(categoryLabels(await runtimeEnv(env)));
     case 'topics': return response(await listTopics(store));
+    case 'taxonomy': {
+      const catalog = await taxonomy(env.DB);
+      return response({ topics: catalog.topics.map(({ id, name, parent_id, active }) => ({ id, name, parent_id, active })),
+        subjects: catalog.subjects });
+    }
     case 'export': {
       const result = await search(store, url.searchParams);
       const format = url.searchParams.get('format') || 'json';

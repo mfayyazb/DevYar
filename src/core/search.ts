@@ -1,7 +1,7 @@
 import { boundedInt } from '../config.ts';
 import { readResource, type Store, type ResourceRow } from '../db/store.ts';
 import { normalize, searchAliases, topicName } from './extractor.ts';
-import { isCategory, isKind, resourceCategories, resourceKinds, type Resource } from './model.ts';
+import { isCategory, isKind, positiveId, resourceCategories, resourceKinds, type Resource } from './model.ts';
 import { InputError } from './validator.ts';
 
 const shared = "status = 'approved' AND visibility = 'shared'";
@@ -12,11 +12,27 @@ export const tagFilter = `EXISTS(SELECT 1 FROM json_each(resources.topics) item
   JOIN json_each(?) term ON ${tagSql('item.value')}=term.value)`;
 export const kindFilter = `? IN (SELECT resources.kind UNION ALL
   SELECT value FROM json_each(resources.metadata, '$.additional_kinds'))`;
+export const taxonomyFilters = {
+  library_topic: `? IN (SELECT json_extract(resources.metadata,'$.primary_topic_id') UNION ALL
+    SELECT value FROM json_each(resources.metadata,'$.secondary_topic_ids'))`,
+  subject: `EXISTS (SELECT 1 FROM json_each(resources.metadata,'$.subject_ids') WHERE value=?)`,
+};
+export function searchTaxonomy(params: URLSearchParams, conditions: string[], values: (string | number)[]) {
+  for (const [key, sql] of Object.entries(taxonomyFilters)) {
+    const raw = params.get(key);
+    if (!raw) continue;
+    const id = Number(raw);
+    if (!positiveId(id)) throw new InputError('شناسهٔ تاپیک یا موضوع معتبر نیست.');
+    conditions.push(sql);
+    values.push(id);
+  }
+}
 export const isShared = (resource: Resource) => resource.status === 'approved' && resource.visibility === 'shared';
 export function sharedView(resource: Resource) {
-  const { id, title, content, summary, category, kind, topics, links, source, created_at, updated_at } = resource;
+  const { id, title, content, summary, category, kind, topics, links, source, channel, created_at, updated_at, metadata } = resource;
   return { id, title, content, summary, category, categories: resourceCategories(resource), kind, kinds: resourceKinds(resource),
-    topics, links, source, created_at, updated_at,
+    topics, links, source, channel, created_at, updated_at, primary_topic_id: metadata.primary_topic_id ?? null,
+    secondary_topic_ids: metadata.secondary_topic_ids ?? [], subject_ids: metadata.subject_ids ?? [],
     attachments: resource.metadata.attachments?.map(({ type, file_name, mime_type, file_size }) =>
       ({ type, file_name, mime_type, file_size })) ?? [] };
 }
@@ -33,6 +49,7 @@ export async function search(store: Store, params: URLSearchParams) {
   const topics = [...new Set(params.getAll('topics').flatMap((value) => value.split(',')).map(topicName).filter(Boolean))].slice(0, 20);
   const where: string[] = [shared];
   const args: (string | number)[] = [];
+  searchTaxonomy(params, where, args);
   if (category) {
     const related = `EXISTS (SELECT 1 FROM json_each(resources.metadata, '$.secondary_categories') WHERE value = ?)`;
     where.push(categoryScope === 'primary' ? 'category = ?' :
@@ -69,7 +86,7 @@ export async function search(store: Store, params: URLSearchParams) {
 
   const cleaned = (column: string) => `lower(replace(replace(replace(replace(replace(replace(
     ${column}, 'ي', 'ی'), 'ى', 'ی'), 'ك', 'ک'), char(8204), ' '), char(8205), ' '), char(10), ' '))`;
-  const blob = cleaned("title || ' ' || content || ' ' || coalesce(summary, '') || ' ' || topics || ' ' || links");
+  const blob = cleaned("title || ' ' || content || ' ' || coalesce(summary, '') || ' ' || topics || ' ' || links || ' ' || coalesce(channel, '')");
   let score = '0 AS score';
   const rankArgs: string[] = [];
   if (tokens.length) {

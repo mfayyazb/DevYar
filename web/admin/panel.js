@@ -39,7 +39,7 @@ const yes = (value) => value ? 'فعال' : 'غیرفعال';
 let catalog;
 let tab = 'resources';
 let loadSequence = 0;
-const filters = { resources: { q: '', status: '', category: '', related: '', kind: '', tag: '', from: '', to: '',
+const filters = { resources: { q: '', status: '', category: '', related: '', library_topic: '', subject: '', kind: '', tag: '', from: '', to: '',
   publication: '', offset: 0 }, messages: { q: '', offset: 0 } };
 
 function notice(text = '', error = false, node = $('#notice')) {
@@ -104,8 +104,12 @@ async function load() {
   });
   content.replaceChildren(el('p', 'در حال بارگذاری…', { class: 'muted' }));
   const active = tab;
-  const data = await api(filters[active] ? `${active}?${new URLSearchParams(filters[active])}` : active === 'topics' ? 'settings' : active);
+  const [data, refreshed] = await Promise.all([
+    api(filters[active] ? `${active}?${new URLSearchParams(filters[active])}` : active === 'topics' ? 'settings' : active),
+    active === 'topics' ? api('session') : null,
+  ]);
   if (current !== loadSequence) return;
+  if (refreshed) catalog = refreshed;
   if (active === 'resources' || active === 'messages') return list(data);
   if (active === 'settings' || active === 'topics') return settingsForm(data, active === 'topics');
   if (active === 'users') {
@@ -132,10 +136,10 @@ function list(data) {
   query.setAttribute('aria-label', query.placeholder);
   const toolbar = make('form', [query], { class: 'toolbar' });
   if (resources) {
-    const categoryOptions = Object.entries(catalog.categories);
+    const definitions = catalog.taxonomy;
     const choices = [
-      ['status','وضعیت',Object.entries(statusNames)], ['category','دستهٔ اصلی',categoryOptions],
-      ['related','دستهٔ مرتبط',categoryOptions], ['kind','نوع محتوا',catalog.kinds.map((kind) => [kind, kind])],
+      ['status','وضعیت',Object.entries(statusNames)], ['library_topic','تاپیک',definitions.topics.map(({ id, name }) => [id, name])],
+      ['subject','موضوع',definitions.subjects.map(({ id, name }) => [id, name])], ['kind','نوع محتوا',catalog.kinds.map((kind) => [kind, kind])],
       ['publication','وضعیت انتشار',Object.entries(publicationNames)],
     ];
     const all = choices.map(([name, label, options]) => field(label, select(name, [['', 'همه'], ...options], state[name])));
@@ -150,7 +154,7 @@ function list(data) {
     void run(load);
   });
   const rows = resources ? data.items.map((row) => [
-    row.title, [row.kind, ...JSON.parse(row.additional_kinds ?? '[]')].join('، '),
+    row.title, row.channel ? el('bdi', row.channel) : '—', [row.kind, ...JSON.parse(row.additional_kinds ?? '[]')].join('، '),
     el('span', statusNames[row.status] ?? row.status, { class: 'label' }),
     publicationNames[row.publication] ?? '—', date(row.updated_at),
     make('div', [
@@ -161,7 +165,7 @@ function list(data) {
     row.text || 'پیوست', row.sender_name || '—', String(row.topic_id), date(row.created_at),
     button('مشاهده', () => messageDetails(row)),
   ]);
-  const headings = resources ? ['عنوان', 'نوع', 'بازبینی', 'انتشار', 'تغییر', ''] : ['پیام', 'فرستنده', 'تاپیک', 'دریافت', ''];
+  const headings = resources ? ['عنوان', 'کانال', 'نوع', 'بازبینی', 'انتشار', 'تغییر', ''] : ['پیام', 'فرستنده', 'تاپیک', 'دریافت', ''];
   const pager = el('div', '', { class: 'pager' });
   if (state.offset) pager.append(button('قبلی', async () => { state.offset = Math.max(0, state.offset - 30); await load(); }));
   if (data.next !== null) pager.append(button('بعدی', async () => { state.offset = data.next; await load(); }));
@@ -265,36 +269,59 @@ function resourceForm(row) {
   const editing = Boolean(row);
   const work = row?.pending_update ?? row;
   const textEditable = row?.source !== 'telegram';
-  const selected = [work?.category, ...(work?.metadata.secondary_categories ?? [])].filter((key) => key && key !== 'other');
-  const first = select('primary', [['', 'تشخیص خودکار'], ...Object.entries(catalog.categories)], work?.category ?? '');
-  const boxes = Object.entries(catalog.categories).filter(([id]) => id !== 'other').map(([id, label]) => {
-    const check = input('categories', id, 'checkbox'); check.checked = selected.includes(id);
+  const definitions = catalog.taxonomy;
+  const originalPrimary = work?.metadata.primary_topic_id;
+  const primaryOptions = definitions.topics.filter(({ id, parent_id, active }) => parent_id === null && (active || id === originalPrimary));
+  const first = select('primary_topic_id', [['', 'انتخاب تاپیک اصلی'], ...primaryOptions.map(({ id, name }) => [id, name])],
+    String(originalPrimary ?? ''));
+  const checkboxes = (name, choices, selected) => choices.map(({ id, name: label }) => {
+    const check = input(name, id, 'checkbox');
+    check.checked = selected.includes(id);
     return make('label', [check, el('span', label)], { class: 'check' });
   });
+  const children = el('div', null, { class: 'columns' });
+  function showChildren() {
+    const choices = definitions.topics.filter(({ active, parent_id }) => active && parent_id !== null && parent_id === Number(first.value));
+    const selected = Number(first.value) === originalPrimary ? work?.metadata.secondary_topic_ids ?? [] : [];
+    children.replaceChildren(...checkboxes('secondary_topic_ids', choices, selected));
+    children.parentElement?.toggleAttribute('hidden', !choices.length);
+  }
+  const subjects = checkboxes('subject_ids', definitions.subjects.filter(({ active }) => active), work?.metadata.subject_ids ?? []);
   const form = make('form', [
     field('عنوان', input('title', work?.title)),
     ...(textEditable ? [field('متن منبع', input('content', work?.content, 'textarea'))] : []),
     field('خلاصه', input('summary', work?.summary, 'textarea')),
-    kindEditor(work), field('دستهٔ اصلی انتشار', first),
-    make('fieldset', [el('legend', 'دسته‌های مرتبط'), make('div', boxes, { class: 'columns' })]),
+    field('تاپیک اصلی انتشار', first),
+    make('fieldset', [el('legend', 'تاپیک‌های فرعی'), children]),
+    make('fieldset', [el('legend', 'موضوعات'), make('div', subjects, { class: 'columns' })]),
     tagEditor(work?.topics), linkEditor(work?.links),
+    make('details', [el('summary', 'نوع‌های مطلب'), kindEditor(work)]),
     ...(!editing ? [field('نمایش در کتابخانه', select('visibility', [['shared', 'اشتراکی'], ['internal', 'داخلی']]))] : []),
     el('button', editing ? 'ذخیرهٔ تغییرات' : 'ایجاد پیش‌نویس', { type: 'submit', class: 'primary' }),
   ]);
+  showChildren();
+  first.addEventListener('change', showChildren);
   const draftKey = crypto.randomUUID();
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     void run(async () => {
       const data = new FormData(form);
-      const primary = data.get('primary');
-      const categories = [...new Set([primary, ...data.getAll('categories')].filter(Boolean))];
+      const primary = Number(first.value) || null;
+      const routing = primary !== (originalPrimary ?? null) ? { primary_topic_id: primary } : {};
+      const children = data.getAll('secondary_topic_ids').map(Number);
+      const selectedSubjects = data.getAll('subject_ids').map(Number);
+      const activePrimary = primaryOptions.some(({ id, active }) => id === primary && active);
+      const oldSubjects = new Set(work?.metadata.subject_ids ?? []);
+      const subjectsChanged = !editing ? selectedSubjects.length > 0 : definitions.subjects.some(({ id, active }) =>
+        active && oldSubjects.has(id) !== selectedSubjects.includes(id));
       const topics = tags(data.get('topics'));
       const kinds = data.getAll('kinds');
       const linkTypes = data.getAll('link-type');
       const links = data.getAll('link-url').map((url, index) => ({ url: url.trim(), type: linkTypes[index] })).filter(({ url }) => url);
       const changes = { ...(data.get('title').trim() ? { title: data.get('title') } : {}),
         summary: data.get('summary') || null, ...(editing || kinds.length ? { kinds } : {}),
-        ...(editing || categories.length ? { categories } : {}), ...(editing || topics.length ? { topics } : {}),
+        ...routing, ...(activePrimary ? { secondary_topic_ids: children } : {}),
+        ...(subjectsChanged ? { subject_ids: selectedSubjects } : {}), ...(editing || topics.length ? { topics } : {}),
         ...(editing || links.length ? { links } : {}), ...(textEditable ? { content: data.get('content') } : {}) };
       const updated = editing ? await api(`resources/${row.id}`, 'PATCH', { ...changes, revision: row.revision }) :
         await api('resources', 'POST', { ...changes, visibility: data.get('visibility') },
@@ -306,6 +333,7 @@ function resourceForm(row) {
   });
   const details = el('div', null, { class: 'stack' });
   if (editing) {
+    if (work.channel ?? row.channel) details.append(make('p', [el('span', 'کانال '), el('bdi', work.channel ?? row.channel)]));
     details.append(el('p', `${statusNames[row.status]} · ${publicationNames[row.metadata.telegram?.publication?.status] ?? '—'} · بازبینی ${row.revision}`, { class: 'muted' }));
     for (const error of [work.metadata.processing?.error, row.metadata.telegram?.publication?.error].filter(Boolean)) {
       details.append(el('p', error, { class: 'notice error', dir: 'ltr' }));
@@ -341,7 +369,7 @@ function resourceForm(row) {
 const configGroups = [
   ['تلگرام', { BOT_USERNAME: 'نام بات', ALLOWED_CHAT_IDS: 'شناسه‌های گروه', ADMIN_IDS: 'شناسه‌های مدیر تلگرام',
     CAPTURE_ENABLED: 'ثبت با منشن', APPROVAL_MODE: 'حالت تأیید منابع', CAPTURE_NOTICE: 'اعلان ثبت موفق',
-    PUBLISH_TELEGRAM: 'انتشار تلگرام', PUBLISH_TAGS: 'ارسال عنوان و تگ کنار فوروارد', PUBLISH_SILENT: 'انتشار بی‌صدا',
+    PUBLISH_TELEGRAM: 'انتشار تلگرام', PUBLISH_SILENT: 'انتشار بی‌صدا',
     PUBLISH_ADS: 'انتشار تبلیغات', PUBLISH_OTHER: 'انتشار خودکار دستهٔ سایر',
     SYSTEM_CHAT_ID: 'شناسهٔ گروه هشدار', SYSTEM_THREAD_ID: 'شناسهٔ تاپیک هشدار' }],
   ['دیتابیس', { MESSAGE_RETENTION_DAYS: 'نگهداری پیام‌ها (روز)', CONTEXT_MAX_MESSAGES: 'سقف تعداد پیام‌های مرتبط', CONTEXT_MAX_CHARS: 'سقف حجم متن مرتبط' }],
@@ -349,7 +377,7 @@ const configGroups = [
     AI_TIMEOUT_MS: 'مهلت پاسخ (میلی‌ثانیه)', AI_MAX_INPUT_CHARS: 'سقف متن ورودی', AI_MAX_OUTPUT_TOKENS: 'سقف توکن خروجی',
     AI_LANGUAGE: 'زبان عنوان و خلاصه' }],
 ];
-const configChoices = Object.fromEntries(['AI_ENABLED','CAPTURE_ENABLED','PUBLISH_TELEGRAM','PUBLISH_TAGS','PUBLISH_SILENT','PUBLISH_ADS','PUBLISH_OTHER']
+const configChoices = Object.fromEntries(['AI_ENABLED','CAPTURE_ENABLED','PUBLISH_TELEGRAM','PUBLISH_SILENT','PUBLISH_ADS','PUBLISH_OTHER']
   .map((key) => [key, [['true','فعال'],['false','غیرفعال']]]));
 Object.assign(configChoices, {
   APPROVAL_MODE: [['manual','دستی'],['automatic','خودکار']],
@@ -359,6 +387,70 @@ Object.assign(configChoices, {
 function telegramTopicOptions(knownTopics) {
   return knownTopics.map(({ chat_id, topic_id, name }) => [`${chat_id}:${topic_id}`,
     `${name ?? (topic_id === 1 ? 'General' : `تاپیک ${topic_id}`)} · ${topic_id} · ${chat_id}`]);
+}
+
+function taxonomyManager(data) {
+  const { topics, subjects } = catalog.taxonomy;
+  const known = telegramTopicOptions(data.known_topics ?? []);
+  function editor(type, row) {
+    const isTopic = type === 'topics';
+    const form = el('form');
+    const name = input('name', row?.name);
+    name.required = true;
+    name.maxLength = 70;
+    form.append(field('نام', name));
+    const parent = select('parent', [['', 'تاپیک اصلی'], ...topics.filter(({ active, parent_id }) => active && parent_id === null)
+      .map(({ id, name }) => [id, name])], String(row?.parent_id ?? ''));
+    parent.disabled = Boolean(row);
+    const chat = input('chat', row?.chat_id);
+    const thread = input('thread', row?.thread_id);
+    if (isTopic) {
+      const picker = select('seen', [['', 'انتخاب تاپیک دیده‌شده'], ...known]);
+      picker.addEventListener('change', () => {
+        if (picker.value) [chat.value, thread.value] = picker.value.split(':');
+      });
+      form.append(field('والد', parent), field('تاپیک متناظر در تلگرام', picker),
+        field('شناسهٔ تاپیک یا لینک خصوصی آن', thread), field('شناسهٔ گروه، در صورت نیاز', chat));
+    }
+    const submit = el('button', 'ذخیره', { class: 'primary', type: 'submit' });
+    form.append(submit);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void run(async () => {
+        const fields = { name: name.value };
+        if (isTopic) {
+          const link = /^https:\/\/t\.me\/c\/(\d+)\/(\d+)(?:\/\d+)?(?:\?[^#\s]*)?$/u.exec(thread.value.trim());
+          const threadId = link?.[2] ?? thread.value.trim();
+          const chatId = link ? String(-(1e12 + Number(link[1]))) : chat.value.trim();
+          if (threadId && !/^[1-9]\d*$/.test(threadId) || chatId && !/^-[1-9]\d*$/.test(chatId)) {
+            throw new Error('شناسهٔ تاپیک یا گروه معتبر نیست.');
+          }
+          Object.assign(fields, { parent_id: Number(parent.value) || null, chat_id: Number(chatId) || null, thread_id: Number(threadId) || null });
+        }
+        await api(`taxonomy/${type}${row ? `/${row.id}` : ''}`, row ? 'PATCH' : 'POST', fields);
+        catalog = await api('session');
+        dialog.close();
+        await load();
+        notice('ذخیره شد.');
+      }, submit, $('#dialog-notice'));
+    });
+    openDialog(isTopic ? 'تاپیک' : 'موضوع', form);
+  }
+  const section = (type, title, rows) => make('section', [
+    make('div', [el('h2', title), button(type === 'topics' ? 'افزودن تاپیک' : 'افزودن موضوع', () => editor(type))], { class: 'page-header' }),
+    ...(rows.length ? [table(['عنوان', ''], rows.map((row) => [
+      [row.name, topics.find(({ id }) => id === row.parent_id)?.name, row.thread_id ? `#${row.thread_id}` : null].filter(Boolean).join(' · '),
+      make('div', [button('ویرایش', () => editor(type, row)), button('حذف', async () => {
+        if (!confirm(`«${row.name}» از گزینه‌های فعال برداشته شود؟`)) return;
+        await api(`taxonomy/${type}/${row.id}`, 'DELETE');
+        catalog = await api('session');
+        await load();
+        notice('از گزینه‌های فعال برداشته شد.');
+      }, 'danger')], { class: 'actions' }),
+    ]))] : []),
+  ], { class: 'card stack' });
+  return make('div', [section('topics', 'تاپیک‌های اصلی و فرعی', topics.filter(({ active }) => active)),
+    section('subjects', 'موضوعات', subjects.filter(({ active }) => active))], { class: 'stack' });
 }
 
 function settingsForm(data, topicSettings) {
@@ -389,7 +481,7 @@ function settingsForm(data, topicSettings) {
     scope.addEventListener('change', () => { selection.hidden = scope.value === 'all'; });
     form.append(make('section', [el('h2', 'فعالیت بات در تاپیک‌ها'), field('محدودهٔ فعالیت', scope), selection,
       field('شناسهٔ تاپیک‌های داخلی، با ویرگول', input('INTERNAL_TOPIC_IDS', data.values.INTERNAL_TOPIC_IDS))], { class: 'card stack' }));
-    form.append(make('section', [el('h2', 'تاپیک مقصد هر دسته'),
+    form.append(make('details', [el('summary', 'نگاشت‌های قبلی دسته‌ها'),
     el('p', 'برای هر دسته یک مقصد انتخاب کنید. اگر تاپیکی در فهرست نیست، در همان تاپیک /topic@DevYar_bot را بفرستید و شناسه‌ها را وارد کنید. گروه خالی یعنی همان گروه مبدأ.', { class: 'muted' }),
     ...topics.map(([key, label]) => {
       const current = typeof mapping[key] === 'number' ? { thread_id: mapping[key] } : mapping[key] ?? {};
@@ -438,7 +530,7 @@ function settingsForm(data, topicSettings) {
       settingsForm({ ...updated, known_topics: data.known_topics }, topicSettings); notice('تنظیمات ذخیره و اعمال شد.');
     }, save);
   });
-  content.replaceChildren(form);
+  content.replaceChildren(...(topicSettings ? [make('div', [taxonomyManager(data), form], { class: 'stack' })] : [form]));
 }
 
 function users(data, invites) {

@@ -89,7 +89,13 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     .filter((key) => key !== 'other' && key !== primary);
   const newLinks = new Map(fields.links.map((link) => [linkKey(link.url), link]));
   for (const link of base?.links ?? []) if (!newLinks.has(linkKey(link.url)) && newLinks.size < 40) newLinks.set(linkKey(link.url), link);
+  const origin = context.rows.find((row) => row.message_id === context.root)?.metadata.forward_origin as
+    { type?: string; chat?: { username?: string; title?: string } } | undefined;
+  const handle = origin?.chat?.username;
+  const channel = origin?.type === 'channel' ? (typeof handle === 'string' && /^[a-z0-9_]{3,32}$/iu.test(handle) ?
+    '@' + handle : typeof origin.chat?.title === 'string' ? clipped(origin.chat.title, 160) : null) : null;
   return { ...fields,
+    channel: channel ?? base?.channel ?? context.previous?.channel,
     title: base?.title ?? fields.title,
     summary: base?.summary ?? fields.summary,
     category: primary,
@@ -97,7 +103,7 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     topics: [...new Set([...(base?.topics ?? []), ...fields.topics])].slice(0, 30),
     links: [...newLinks.values()],
     source_message_ids: ordered.map(({ part }) => part.id),
-    metadata: { attachments, secondary_categories: extraCategories.length ? extraCategories : undefined,
+    metadata: { ...base?.metadata, attachments, secondary_categories: extraCategories.length ? extraCategories : undefined,
       additional_kinds: base?.metadata.additional_kinds, telegram: {
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
       parts: ordered.map(({ part }) => part), context_complete: complete, notice_command_id: commandId,

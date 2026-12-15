@@ -7,6 +7,7 @@ import type { Store } from '../db/store.ts';
 import type { TelegramClient } from './client.ts';
 import { publish } from './publication.ts';
 import { alertOperator } from './alerts.ts';
+import { taxonomy } from '../core/taxonomy.ts';
 
 export function readyDraft(draft: Draft, mode: Settings['approval']): Draft {
   return { ...draft, metadata: { ...draft.metadata, processing: { state: 'ready', mode, attempts: 1, next_at: 0 } } };
@@ -22,7 +23,7 @@ export async function finishCapture(store: Store, resource: Resource, env: Env, 
   const claimed = await store.stage(resource, { ...resource, metadata: { ...resource.metadata, processing: working } });
   if (!claimed) return null;
   const result = await analyze(claimed, env, claimed.visibility === 'internal',
-    undefined, Boolean(claimed.metadata.telegram?.explicit_category));
+    undefined, Boolean(claimed.metadata.telegram?.explicit_category), await taxonomy(store.db));
   const error = result.error ?? (result.draft === claimed ? 'ai_unavailable' : undefined);
   const retry = error && result.retry && attempts < 3;
   const processing: Processing = { ...working, mode: config.approval === 'manual' ? 'manual' : task.mode,
@@ -43,7 +44,7 @@ async function approveCapture(store: Store, saved: Resource, task: Processing, c
   if (config.approval !== 'automatic' || await botRole(store.db, config, Number(saved.submitted_by)) === 'guest') {
     return store.stage(saved, { ...saved, metadata: { ...saved.metadata, processing: { ...task, mode: 'manual' } } });
   }
-  const delivery = publicationFor(saved, config, false, true);
+  const delivery = await publicationFor(saved, config, store.db, false, true);
   const approved = await store.review(saved, saved.submitted_by ?? 'auto', 'approve', delivery);
   if (!approved || !client) return approved;
   const source = approved.metadata.telegram;

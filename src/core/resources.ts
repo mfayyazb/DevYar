@@ -3,6 +3,7 @@ import type { Store } from '../db/store.ts';
 import { extract, normalize } from './extractor.ts';
 import { clipped, isCategory, isId, isKind, maxResourceKinds, resourceKinds, type Category, type Draft, type Publication, type Resource } from './model.ts';
 import { fields, InputError, optionalString } from './validator.ts';
+import { editTaxonomy, inferTaxonomy, libraryTopic, taxonomy } from './taxonomy.ts';
 
 function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
   const revised = fields(draft, data);
@@ -43,6 +44,8 @@ export async function submit(store: Store, data: Record<string, unknown>, key: s
   const source = data.source === 'web' ? 'web' : 'api';
   const { secondaryCategories, ...extracted } = extract([{ text: content, metadata: {} }], content, []);
   const draft = updateFields({ ...extracted, metadata: { secondary_categories: secondaryCategories }, source_message_ids: [] }, data);
+  const catalog = await taxonomy(store.db);
+  draft.metadata = editTaxonomy(inferTaxonomy(draft, catalog), data, catalog);
   if (data.visibility !== undefined && data.visibility !== 'internal' && data.visibility !== 'shared') throw new InputError('Invalid visibility');
   const input = {
     source: source as 'web' | 'api', source_ref: `${source}:${key}`, submitted_by: optionalString(data.submitted_by, 100, 'submitted_by'),
@@ -54,7 +57,7 @@ export async function submit(store: Store, data: Record<string, unknown>, key: s
 }
 
 export async function edit(store: Store, resource: Resource, data: Record<string, unknown>, applyApproved = false) {
-  if ('visibility' in data || 'metadata' in data) throw new InputError('Provenance is fixed');
+  if ('visibility' in data || 'metadata' in data || 'channel' in data) throw new InputError('Provenance is fixed');
   const draft = resource.pending_update ?? resource;
   let edited = draft;
   if (Object.hasOwn(data, 'content')) {
@@ -66,6 +69,9 @@ export async function edit(store: Store, resource: Resource, data: Record<string
     edited = { ...draft, content };
   }
   const updated = updateFields(edited, data);
+  if (['primary_topic_id', 'secondary_topic_ids', 'subject_ids'].some((key) => Object.hasOwn(data, key))) {
+    updated.metadata = editTaxonomy(updated.metadata, data, await taxonomy(store.db));
+  }
   return applyApproved && resource.status === 'approved' ? store.editApproved(resource, updated) : store.stage(resource, updated);
 }
 
@@ -73,32 +79,39 @@ export function revisionMatches(resource: Resource, value: unknown) {
   return isId(value) && value === resource.revision;
 }
 
-export function publicationTarget(draft: Draft, config: Settings) {
+export async function publicationTarget(draft: Draft, config: Settings, db: D1Database) {
   const source = draft.metadata.telegram;
-  const destination = config.destinations.get(draft.category);
-  if (!source || !destination?.enabled || source.protected || !config.publication ||
+  if (!source || source.protected || !config.publication ||
       config.internal.has(source.topic_id) || (resourceKinds(draft).includes('advertisement') && !config.ads)) return undefined;
-  const chat = destination.chat ?? source.chat_id;
-  if (config.chats.has(chat) && config.internal.has(destination.topic)) return undefined;
-  return { chat, topic: destination.topic };
+  const primary = draft.metadata.primary_topic_id;
+  const managed = primary == null ? null : await libraryTopic(db, primary);
+  const legacy = primary === undefined ? config.destinations.get(draft.category) : undefined;
+  const topic = managed?.parent_id === null ? managed.thread_id : legacy?.enabled ? legacy.topic : null;
+  const chat = managed?.chat_id ?? legacy?.chat ?? source.chat_id;
+  if (!topic || (config.chats.has(chat) && config.internal.has(topic))) return undefined;
+  if (!managed && await db.prepare(`SELECT 1 FROM library_topics WHERE parent_id IS NULL AND active=0
+    AND thread_id=? AND (chat_id IS NULL OR chat_id=?) LIMIT 1`).bind(topic, chat).first()) return undefined;
+  return { chat, topic };
 }
 
-export function publicationFor(resource: Resource, config: Settings, libraryOnly: boolean, automatic = false): Publication | undefined {
+export async function publicationFor(resource: Resource, config: Settings, db: D1Database,
+  libraryOnly: boolean, automatic = false): Promise<Publication | undefined> {
   const draft = resource.pending_update ?? resource;
   if (!draft.metadata.telegram) return undefined;
   if (resource.visibility === 'internal' || draft.metadata.telegram.protected || libraryOnly || !config.publication) {
     return { status: 'skipped' };
   }
   if (resourceKinds(draft).includes('advertisement') && !config.ads) return { status: 'skipped', error: 'ads_disabled' };
-  if (automatic && draft.category === 'other' && !config.publishOther) {
+  if (automatic && draft.metadata.primary_topic_id === undefined && draft.category === 'other' && !config.publishOther) {
     return { status: 'skipped', error: 'uncategorized' };
   }
-  const target = publicationTarget(draft, config);
+  const target = await publicationTarget(draft, config, db);
   if (!target) {
     const destination = config.destinations.get(draft.category);
     if (automatic) return { status: 'skipped', error: !destination ? 'destination_missing' :
       destination.enabled ? 'destination_restricted' : 'destination_disabled' };
-    const label = clipped(config.labels[draft.category], 70);
+    const managed = draft.metadata.primary_topic_id && await libraryTopic(db, draft.metadata.primary_topic_id);
+    const label = clipped(managed ? managed.name : config.labels[draft.category], 70);
     throw new InputError(`برای «${label}» مقصد فعال نیست. در پنل ← تنظیمات تاپیک‌ها مقصد را تعیین کنید.`);
   }
   return { status: 'queued', target_chat_id: target.chat, target_topic_id: target.topic };

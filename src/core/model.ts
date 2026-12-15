@@ -24,6 +24,7 @@ export type Entity = { type: string; offset: number; length: number; url?: strin
 export type MessageMeta = {
   entities?: Entity[]; attachments?: Attachment[]; forward_origin?: unknown;
   protected?: boolean; snapshot?: boolean; service?: boolean; command?: boolean; preview_claimed?: boolean; media_group?: string;
+  preview?: { id: string; revision: number };
 };
 export type Message = {
   chat_id: number; message_id: number; topic_id: number; reply_to_id: number | null;
@@ -45,17 +46,21 @@ export type ResourceMeta = {
   attachments?: Attachment[];
   secondary_categories?: Category[];
   additional_kinds?: Kind[];
+  primary_topic_id?: number | null;
+  secondary_topic_ids?: number[];
+  subject_ids?: number[];
   processing?: Processing;
   telegram?: { chat_id: number; root_id: number; topic_id: number; context_complete: boolean;
     parts: ContextPart[]; protected?: boolean; notice_command_id?: number; publication?: Publication; album_ids?: number[];
     explicit_category?: boolean };
 };
-export type Draft = Fields & { metadata: ResourceMeta; source_message_ids: number[] };
+export type Draft = Fields & { metadata: ResourceMeta; source_message_ids: number[]; channel?: string | null };
 export type Resource = Draft & {
   id: string; source: 'telegram' | 'web' | 'api'; source_ref: string;
   submitted_by: string | null; status: 'pending' | 'approved' | 'rejected';
   reviewed_by: string | null; reviewed_at: number | null; visibility: 'internal' | 'shared';
   created_at: number; updated_at: number; pending_update: Draft | null; revision: number;
+  channel: string | null;
 };
 export const now = () => Math.floor(Date.now() / 1000);
 export const isCategory = (value: unknown): value is Category => typeof value === 'string' && Object.hasOwn(categories, value);

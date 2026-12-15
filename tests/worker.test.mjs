@@ -16,6 +16,7 @@ import { webhook } from '../src/telegram/webhook.ts';
 import { botRole } from '../src/core/membership.ts';
 
 let platform, env, store, calls, failure, sequence, legacy;
+let panelTestClient = 0;
 const chat = -1001234567890;
 const admin = { id: 700, first_name: 'مدیر' };
 const member = { id: 701, first_name: 'عضو' };
@@ -48,10 +49,14 @@ before(async () => {
   await migration('0003_expand_resource_taxonomy.sql');
   await migration('0004_telegram_membership.sql');
   await migration('0005_telegram_topics.sql');
-  legacy = { record: await store.resource('legacy'), settings: await env.DB.prepare('SELECT * FROM app_settings').first() };
+  await migration('0006_resource_taxonomy.sql');
+  legacy = { record: await store.resource('legacy'), settings: await env.DB.prepare('SELECT * FROM app_settings').first(),
+    topic: await env.DB.prepare('SELECT thread_id FROM library_topics LIMIT 1').first('thread_id') };
 });
 beforeEach(async (context) => {
-  await env.DB.batch(['DELETE FROM messages', 'DELETE FROM telegram_topics', 'DELETE FROM resources', 'DELETE FROM bot_invites', 'DELETE FROM bot_users',
+  panelTestClient++;
+  await env.DB.batch(['DELETE FROM messages', 'DELETE FROM telegram_topics', 'DELETE FROM resources', 'DELETE FROM bot_invites',
+    'DELETE FROM bot_users', 'DELETE FROM library_topics', 'DELETE FROM library_subjects WHERE id>20',
     "INSERT INTO bot_users(telegram_id,role,created_at,updated_at) VALUES(701,'contributor',1,1)",
     "UPDATE app_settings SET overrides = '{}', revision = 1, updated_at = NULL WHERE id = 1"].map((sql) => env.DB.prepare(sql)));
   calls = [];
@@ -117,6 +122,7 @@ async function approve(id, revision = 1) {
 
 function panel(path, method = 'GET', data, cookie, origin = address, key) {
   const req = request(`/admin/api/${path}`, method, undefined, data);
+  req.headers.set('cf-connecting-ip', `192.0.2.${panelTestClient}`);
   if (cookie) req.headers.set('cookie', cookie);
   if (origin) req.headers.set('origin', origin);
   if (key) req.headers.set('idempotency-key', key);
@@ -127,7 +133,8 @@ const privateWire = (id, from, text) => wire(id, undefined, text, { chat: { id: 
 
 test('D1 has the expected application tables and responds to health checks', async () => {
   const rows = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all();
-  assert.deepEqual(rows.results.map((row) => row.name), ['app_settings', 'bot_invites', 'bot_users', 'messages', 'resources', 'telegram_topics']);
+  assert.deepEqual(rows.results.map((row) => row.name), ['app_settings', 'bot_invites', 'bot_users', 'library_subjects',
+    'library_topics', 'messages', 'resources', 'telegram_topics']);
   assert.deepEqual(await (await callWorker('/health')).json(), { status: 'ok', database: 'd1' });
 });
 
@@ -138,6 +145,7 @@ test('migration preserves an old combined category, tags, pending edit and topic
   assert.equal(legacy.record.pending_update.title, 'ویرایش');
   assert.equal(legacy.settings.revision, 9);
   assert.equal(JSON.parse(legacy.settings.overrides).TOPIC_MAPPING, '{"llm_coding":30}');
+  assert.equal(legacy.topic, 30);
 });
 
 test('extracts links, hashtags, captions, Persian and English aliases without AI', () => {
@@ -174,11 +182,11 @@ test('captures nested replies and branches, excludes adjacent topics, and dedupl
   const published = await draftBy(101);
   assert.equal(published.status, 'approved');
   assert.equal(published.metadata.telegram.publication.status, 'published');
-  const posts = calls.filter(({ method, args }) => method === 'forwardMessages' && args.message_thread_id === 20);
+  const posts = calls.filter(({ method, args }) => method === 'forwardMessage' && args.message_thread_id === 20);
   assert.equal(posts.length, 1);
-  assert.deepEqual(posts[0].args.message_ids, [101,102,103,104]);
+  assert.equal(posts[0].args.message_id, 101);
   assert.equal(calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20).length, 0);
-  const forward = wire(published.metadata.telegram.publication.forwarded_ids[1], 20, 'بازنشر');
+  const forward = wire(published.metadata.telegram.publication.forwarded_ids[0], 20, 'بازنشر');
   await message(reply(forward.message_id + 4, forward, '@DevYar_bot'));
   assert.equal((await env.DB.prepare('SELECT count(*) AS n FROM resources').first()).n, 1);
   await message(reply(108, root, 'یادداشت پس از انتشار'));
@@ -210,13 +218,13 @@ test('stores parent snapshots when missing, excludes topic creation and retains 
   assert.equal((await draftBy(144)).metadata.attachments[0].file_name, 'sample.txt');
 });
 
-test('uses saved delivery stage after a confirmed failure and does not retry ambiguity', async () => {
+test('retries confirmed forward failures and does not retry ambiguity', async () => {
   const overrides = json({ PUBLISH_TAGS: 'true' });
   await env.DB.prepare('UPDATE app_settings SET overrides=?').bind(overrides).run();
   const root = wire(201, 10, 'React ThreeJS');
   await message(root);
   await message(reply(202, root));
-  failure = { method: 'sendMessage', type: 'rejected' };
+  failure = { method: 'forwardMessage', type: 'rejected' };
   await review(await draftBy(201));
   const failed = await draftBy(201);
   assert.equal(failed.status, 'approved');
@@ -225,8 +233,8 @@ test('uses saved delivery stage after a confirmed failure and does not retry amb
   await store.publication(failed, { ...failed.metadata.telegram.publication, status: 'queued' });
   await publish(store, await draftBy(201), telegram(), settings({ ...env, PUBLISH_TAGS: 'true' }));
   assert.equal((await draftBy(201)).metadata.telegram.publication.status, 'published');
-  assert.equal(calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20).length, 2);
-  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 1);
+  assert.equal(calls.filter(({ method, args }) => method === 'sendMessage' && args.message_thread_id === 20).length, 0);
+  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 2);
   const another = wire(203, 10, 'Second Three.js');
   await message(another);
   await message(reply(204, another));
@@ -235,7 +243,7 @@ test('uses saved delivery stage after a confirmed failure and does not retry amb
   const uncertain = await draftBy(203);
   assert.equal(uncertain.metadata.telegram.publication.status, 'uncertain');
   await publish(store, uncertain, telegram(), settings(env));
-  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 2);
+  assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 3);
 });
 
 test('same-topic publication skips the forward and stale callbacks stay inactive', async () => {
@@ -393,7 +401,7 @@ test('panel login protects CRUD, monitoring and settings, and a saved topic rout
   await message(reply(412, root, '@DevYar_bot'));
   let resource = await draftBy(411);
   assert.equal(resource.status, 'pending');
-  assert.match(calls[0].args.text, /https:\/\/t\.me\/c\/1234567890\/40/);
+  assert.match(calls[0].args.text, /تاپیک اصلی: .*Image & Design/);
   assert.doesNotMatch(calls[0].args.text, /متن کامل که در پیام انتشار تکرار نمی‌شود/);
   assert.ok(calls.every(({ args }) => args.message_thread_id !== 40));
   await review(resource, 'a');
@@ -649,6 +657,64 @@ test('all topics are active by default, panel can restrict them, and a member fo
   assert.equal(approved.metadata.telegram.publication.status, 'published');
   assert.deepEqual(calls.filter(({ method }) => method === 'forwardMessage').map(({ args }) =>
     [args.from_chat_id, args.message_id, args.message_thread_id]), [[chat, 641, 635]]);
+});
+
+test('managed topics, curated subjects and tags are independent and only the channel post is forwarded', async (context) => {
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  const create = await panel('taxonomy/topics', 'POST', { name: 'استودیو', chat_id: chat, thread_id: 35 }, cookie);
+  assert.equal(create.status, 201);
+  const primary = await create.json();
+  await message(wire(700, 1, `/topicadd رندر | ${primary.id} | 37`, { from: member }));
+  const child = await env.DB.prepare('SELECT * FROM library_topics WHERE name=?').bind('رندر').first();
+  assert.equal(child.parent_id, primary.id);
+  await message(wire(701, 1, '/subjectadd جلوه‌های بصری', { from: member }));
+  const subject = await env.DB.prepare('SELECT * FROM library_subjects WHERE id>20').first();
+  await message(wire(702, 1, '/subjectadd دستهٔ مهمان', { from: { id: 725, first_name: 'بدون مجوز' } }));
+  assert.equal(await env.DB.prepare('SELECT count(*) AS count FROM library_subjects WHERE id>20').first('count'), 1);
+  assert.equal((await panel(`taxonomy/topics/${primary.id}`, 'DELETE', undefined, cookie)).status, 409);
+
+  context.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const request = JSON.parse(JSON.parse(init.body).messages[1].content);
+    assert.ok(request.catalog.topics.some(({ id, parent_id }) => id === child.id && parent_id === primary.id));
+    return aiReply(json({ title: 'رندر سه‌بعدی', primary_topic_id: primary.id,
+      secondary_topic_ids: [child.id, 100000], subject_ids: [subject.id, 100000], topics: ['VFX'] }));
+  });
+  const root = wire(703, 1, 'نمونهٔ سه‌بعدی https://example.com/tutorial', { forward_origin: {
+    type: 'channel', chat: { id: -1001234567893, type: 'channel', username: 'linuxor', title: 'Linuxor' }, message_id: 70,
+  } });
+  await message(root);
+  await message(reply(704, root, 'در این نمونه تکنیک VFX را ببینید.'));
+  await message(reply(705, root, '@DevYar_bot'));
+  let resource = await draftBy(703);
+  assert.equal(resource.channel, '@linuxor');
+  assert.equal(resource.metadata.primary_topic_id, primary.id);
+  assert.deepEqual(resource.metadata.secondary_topic_ids, [child.id]);
+  assert.deepEqual(resource.metadata.subject_ids, [3, subject.id]);
+  assert.ok(resource.topics.includes('VFX'));
+  assert.deepEqual(resource.source_message_ids, [703, 704]);
+  const preview = calls.find(({ method, args }) => method === 'sendMessage' && args.reply_parameters?.message_id === 705);
+  assert.match(preview.args.text, /تاپیک اصلی: استودیو\nتاپیک‌های فرعی: رندر\nموضوعات: سه‌بعدی، جلوه‌های بصری/u);
+  assert.match(preview.args.text, /example\.com\/tutorial/);
+  assert.doesNotMatch(preview.args.text, /شناسه|بازبینی|خلاصه|Linuxor/i);
+  await review(resource, `u${subject.id}`, member);
+  resource = await draftBy(703);
+  assert.deepEqual(resource.metadata.subject_ids, [3]);
+  const allSubjects = [3, ...Array.from({ length: 20 }, (_, index) => index + 1), subject.id];
+  const edited = await panel(`resources/${resource.id}`, 'PATCH', { revision: resource.revision, subject_ids: allSubjects }, cookie);
+  assert.equal(edited.status, 200);
+  resource = await edited.json();
+  assert.equal(resource.metadata.subject_ids.length, 21);
+  await review(resource, 'a', member);
+  assert.deepEqual(calls.filter(({ method }) => method === 'forwardMessage').map(({ args }) =>
+    [args.message_thread_id, args.message_id]), [[35, 703]]);
+  assert.equal(calls.some(({ method }) => method === 'forwardMessages'), false);
+  const query = await callWorker(`/api/v1/search?library_topic=${child.id}&subject=${subject.id}`, 'GET', env.API_READ_TOKEN);
+  const [published] = (await query.json()).items;
+  assert.equal(published.id, resource.id);
+  assert.equal(published.channel, '@linuxor');
+  await message(wire(706, 1, `/topicdel ${child.id}`, { from: member }));
+  assert.equal(await env.DB.prepare('SELECT active FROM library_topics WHERE id=?').bind(child.id).first('active'), 0);
+  assert.deepEqual((await draftBy(703)).metadata.secondary_topic_ids, [child.id]);
 });
 
 test('official MCP client negotiates Streamable HTTP and cannot read unapproved resources', async () => {

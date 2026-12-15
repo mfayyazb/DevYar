@@ -6,7 +6,7 @@ import { isCategory, isKind, kinds, linkTypes, maxResourceKinds, now, positiveId
 import { changeUser, createInvite } from '../core/membership.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { categoryLabels, configView, runtimeEnv, savedSettings, saveSettings } from '../core/runtime-settings.ts';
-import { kindFilter, tagFilter, tagVariants } from '../core/search.ts';
+import { kindFilter, searchTaxonomy, tagFilter, tagVariants } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
 import { type Store } from '../db/store.ts';
 import { TelegramClient, TelegramFailure } from '../telegram/client.ts';
@@ -14,6 +14,7 @@ import { sourceLinks } from '../telegram/links.ts';
 import { publish } from '../telegram/publication.ts';
 import { beginSession, clearSession, hasSession, requireOrigin } from './session.ts';
 import { adminTags, mergeTags } from './tags.ts';
+import { archiveTaxonomyItem, saveTaxonomyItem, taxonomy } from '../core/taxonomy.ts';
 
 const sessionResponse = (cookie: string) => Response.json({ ok: true }, {
   headers: { 'set-cookie': cookie, 'cache-control': 'no-store' },
@@ -36,7 +37,20 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (path === 'logout' && method === 'POST') return sessionResponse(clearSession());
   if (!await hasSession(request, env)) return response({ error: 'ابتدا وارد پنل شوید.' }, 401);
   if (path === 'session' && method === 'GET') return response({ categories: categoryLabels(await runtimeEnv(env)),
-    kinds, maxResourceKinds, linkTypes });
+    kinds, maxResourceKinds, linkTypes, taxonomy: await taxonomy(env.DB) });
+  const item = /^taxonomy\/(topics|subjects)(?:\/([1-9]\d*))?$/.exec(path);
+  if (item) {
+    const type = item[1] === 'topics' ? 'topics' : 'subjects';
+    const id = item[2] ? Number(item[2]) : undefined;
+    if (id !== undefined && !positiveId(id)) throw new InputError('شناسه معتبر نیست.');
+    if ((method === 'POST' && id === undefined) || (method === 'PATCH' && id !== undefined)) {
+      return response(await saveTaxonomyItem(env.DB, type, await jsonObject(request, 3000), id), id === undefined ? 201 : 200);
+    }
+    if (method === 'DELETE' && id !== undefined) {
+      await archiveTaxonomyItem(env.DB, type, id);
+      return response({ ok: true });
+    }
+  }
   if (path === 'users' && method === 'GET') {
     const config = settings(await runtimeEnv(env));
     const { results } = await env.DB.prepare(`SELECT telegram_id, name, username, role, active, updated_at
@@ -154,8 +168,9 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     const state = url.searchParams.get('status') || '';
     if (state && !states.includes(state)) throw new InputError('وضعیت معتبر نیست.');
     const conditions = ["(?='' OR status=?)",
-      `(?='' OR instr(${searchable("title || ' ' || coalesce(summary,'') || ' ' || content || ' ' || topics || ' ' || links")},?)>0)`];
+      `(?='' OR instr(${searchable("title || ' ' || coalesce(summary,'') || ' ' || content || ' ' || topics || ' ' || links || ' ' || coalesce(channel,'')")},?)>0)`];
     const values: (string | number)[] = [state, state, query, query];
+    searchTaxonomy(url.searchParams, conditions, values);
     for (const [param, sql, valid] of [
       ['category', 'category=?', isCategory],
       ['related', "EXISTS(SELECT 1 FROM json_each(resources.metadata,'$.secondary_categories') WHERE value=?)", isCategory],
@@ -182,7 +197,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
       conditions.push(sql); values.push(Math.floor(start / 1000) + delta);
     }
     const page = await env.DB.prepare(`SELECT id, title, kind, json_extract(metadata,'$.additional_kinds') AS additional_kinds,
-      category, topics, source, status, revision, created_at, updated_at,
+      category, topics, channel, source, status, revision, created_at, updated_at,
       json_extract(metadata, '$.telegram.publication.status') AS publication
       FROM resources WHERE ${conditions.join(' AND ')}
       ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).bind(...values, limit + 1, offset).all();
@@ -195,7 +210,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   }
   if (path === 'messages' && method === 'GET') {
     const page = await env.DB.prepare(`SELECT chat_id, message_id, topic_id, sender_name, text, created_at
-      FROM messages WHERE (? = '' OR instr(${searchable('text')}, ?) > 0)
+      FROM messages WHERE json_extract(metadata,'$.preview') IS NULL AND (? = '' OR instr(${searchable('text')}, ?) > 0)
       ORDER BY created_at DESC, chat_id, message_id DESC LIMIT ? OFFSET ?`).bind(query, query, limit + 1, offset).all();
     return response({ items: page.results.slice(0, limit), next: page.results.length > limit ? offset + limit : null });
   }
@@ -237,7 +252,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (detail[2] === 'analyze') {
     const draft = resource.pending_update ?? resource;
     if (active.AI_ENABLED !== 'true') throw new InputError('پردازش AI در تنظیمات غیرفعال است.', 409);
-    const result = await analyze(draft, active, resource.visibility === 'internal');
+    const result = await analyze(draft, active, resource.visibility === 'internal', undefined, false, await taxonomy(env.DB));
     if (result.error) {
       if (resource.status !== 'approved') await store.stage(resource, { ...draft, metadata: { ...draft.metadata,
         processing: { state: 'failed', mode: 'manual', attempts: 1, next_at: 0, error: result.error },
@@ -261,7 +276,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   }
   if (body.decision !== 'approve' && body.decision !== 'reject') throw new InputError('تصمیم معتبر نیست.');
   const publication = body.decision === 'approve' && !resource.metadata.telegram?.publication
-    ? publicationFor(resource, config, body.library_only === true) : undefined;
+    ? await publicationFor(resource, config, env.DB, body.library_only === true) : undefined;
   const next = await store.review(resource, 'panel-admin', body.decision, publication);
   if (!next) throw new InputError('وضعیت بازبینی تغییر کرده است.', 409);
   if (next.metadata.telegram?.publication?.status === 'queued' && active.TELEGRAM_BOT_TOKEN) {

@@ -1,6 +1,6 @@
 import type { Store } from '../db/store.ts';
 import type { Settings } from '../config.ts';
-import { clipped, now, type Resource } from '../core/model.ts';
+import { now, type Resource } from '../core/model.ts';
 import { publicationTarget } from '../core/resources.ts';
 import { sentId, TelegramClient, TelegramFailure } from './client.ts';
 import { alertOperator } from './alerts.ts';
@@ -18,17 +18,18 @@ export async function publish(store: Store, resource: Resource, client: Telegram
   if (queue.status !== 'queued' || (queue.next_at ?? 0) > now()) return;
   const target = queue.target_topic_id;
   const chat = queue.target_chat_id ?? telegram.chat_id;
-  const destination = publicationTarget(resource, config);
+  const destination = await publicationTarget(resource, config, store.db);
   if (!target || !config.chats.has(telegram.chat_id) || destination?.topic !== target || destination.chat !== chat) {
     await store.publication(resource, { ...queue, status: 'skipped', error: 'source_or_target_restricted' });
     return;
   }
   let state = { ...queue, status: 'sending' as const, claimed_at: now(), error: undefined, attempts: (queue.attempts ?? 0) + 1 };
-  let current = await store.publication(resource, state);
+  const current = await store.publication(resource, state);
   if (!current) return;
   try {
     if (!state.message_id) {
-      const sourceIds = [...new Set([telegram.root_id, ...resource.source_message_ids, ...(telegram.album_ids ?? [])])].sort((a, b) => a - b);
+      const sourceIds = telegram.album_ids?.includes(telegram.root_id)
+        ? [...new Set(telegram.album_ids)].sort((a, b) => a - b) : [telegram.root_id];
       const to = { chat_id: chat, from_chat_id: telegram.chat_id, ...(target > 1 ? { message_thread_id: target } : {}),
         disable_notification: config.silent };
       const sent = chat === telegram.chat_id && target === telegram.topic_id ? sourceIds : sourceIds.length === 1 ?
@@ -42,19 +43,8 @@ export async function publish(store: Store, resource: Resource, client: Telegram
         }
         return;
       }
-      if (config.publishTags) {
-        const forwarded = await store.publication(current, state);
-        if (!forwarded) return;
-        current = forwarded;
-      }
     }
-    const text = clipped([resource.title,
-      resource.topics.slice(0, 10).map((tag) => `#${tag.replace(/[^\p{L}\p{N}_]+/gu, '_')}`).join(' ')].join('\n'), 1000);
-    const infoId = config.publishTags ? sentId(await client.call('sendMessage', {
-      chat_id: chat, ...(target > 1 ? { message_thread_id: target } : {}), text,
-      reply_parameters: { message_id: state.message_id }, disable_notification: config.silent,
-    })) : state.info_message_id;
-    await store.publication(current, { ...state, status: 'published', info_message_id: infoId });
+    await store.publication(current, { ...state, status: 'published' });
   } catch (error) {
     const knownFailure = error instanceof TelegramFailure && !error.uncertain;
     const retry = knownFailure && error.reason === 'telegram_429' && state.attempts < 3;

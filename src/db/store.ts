@@ -11,13 +11,13 @@ export const readResource = (row: ResourceRow): Resource => ({
   source_message_ids: parse(row.source_message_ids, []), pending_update: parse(row.pending_update, null),
 });
 
-const contentColumns = 'title = ?, content = ?, summary = ?, kind = ?, category = ?, topics = ?, links = ?, source_message_ids = ?, metadata = ?';
+const contentColumns = 'title = ?, content = ?, summary = ?, kind = ?, category = ?, topics = ?, links = ?, source_message_ids = ?, metadata = ?, channel = coalesce(?, channel)';
 const reviewColumns = contentColumns.replace('metadata = ?', `metadata = json_patch(?, CASE
   WHEN json_extract(metadata, '$.telegram.publication') IS NULL THEN '{}'
   ELSE json_object('telegram', json_object('publication', json_extract(metadata, '$.telegram.publication'))) END)`);
 const draftValues = (draft: Draft) => [
   draft.title, draft.content, draft.summary, draft.kind, draft.category,
-  encode(draft.topics), encode(draft.links), encode(draft.source_message_ids), encode(draft.metadata),
+  encode(draft.topics), encode(draft.links), encode(draft.source_message_ids), encode(draft.metadata), draft.channel ?? null,
 ];
 
 export class Store {
@@ -56,9 +56,9 @@ export class Store {
     const id = crypto.randomUUID();
     const time = now();
     await this.db.prepare(`INSERT INTO resources
-      (id,title,content,summary,kind,category,topics,links,source_message_ids,metadata,
+      (id,title,content,summary,kind,category,topics,links,source_message_ids,metadata,channel,
        source,source_ref,submitted_by,visibility,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_ref) DO NOTHING`)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_ref) DO NOTHING`)
       .bind(id, ...draftValues(draft), input.source, input.source_ref, input.submitted_by, input.visibility, time, time).run();
     const resource = await this.source(input.source_ref);
     if (!resource) throw new Error('Resource was not saved');
@@ -132,6 +132,16 @@ export class Store {
     const row = await this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND message_id = ?')
       .bind(chat, id).first<MessageRow>();
     return row && readMessage(row);
+  }
+
+  async rememberPreview(chat: number, topic: number, message: number, resource: Resource) {
+    const time = now();
+    const metadata: MessageMeta = { service: true, command: true, preview: { id: resource.id, revision: resource.revision } };
+    await this.db.prepare(`INSERT INTO messages(chat_id,topic_id,message_id,metadata,created_at,updated_at)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id,message_id) DO UPDATE SET metadata=excluded.metadata
+      WHERE json_extract(messages.metadata,'$.preview.revision') IS NULL OR
+        json_extract(messages.metadata,'$.preview.revision')<=json_extract(excluded.metadata,'$.preview.revision')`)
+      .bind(chat, topic, message, encode(metadata), time, time).run();
   }
 
   async descendants(chat: number, topic: number, root: number, limit: number) {

@@ -55,7 +55,7 @@ export function settings(env: Env) {
     maxChars: boundedInt(env.CONTEXT_MAX_CHARS, 24000, 256, 48000),
     approval: env.APPROVAL_MODE === 'automatic' ? 'automatic' as const : 'manual' as const,
     captureEnabled: env.CAPTURE_ENABLED !== 'false',
-    publication: env.PUBLISH_TELEGRAM !== 'false', publishTags: env.PUBLISH_TAGS === 'true',
+    publication: env.PUBLISH_TELEGRAM !== 'false',
     silent: env.PUBLISH_SILENT === 'true', ads: env.PUBLISH_ADS === 'true',
     publishOther: env.PUBLISH_OTHER === 'true',
     notice: env.CAPTURE_NOTICE === 'reaction' || env.CAPTURE_NOTICE === 'none' ? env.CAPTURE_NOTICE : 'message',
