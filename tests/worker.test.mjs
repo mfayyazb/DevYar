@@ -422,6 +422,52 @@ test('Telegram edits the same preview for multiple categories and kinds, a prima
   assert.deepEqual((await search.json()).items[0].categories, ['image_design', 'coding_software', 'video_audio']);
 });
 
+test('Telegram shows related top-level topics and appends tags from a reply to the same preview', async () => {
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  const addTopic = async (name, thread_id) => (await panel('taxonomy/topics', 'POST', {
+    name, chat_id: chat, thread_id,
+  }, cookie)).json();
+  const primary = await addTopic('3D & Simulation', 16);
+  const design = await addTopic('Image & Design', 12);
+  const coding = await addTopic('LLM & Coding', 36);
+  const root = wire(281, 10, 'دنیای سه‌بعدی با لایه‌های دوبعدی #Dithering');
+  await message(root);
+  await message(reply(282, root, '@DevYar_bot'));
+  const edits = () => calls.filter(({ method }) => method === 'editMessageText');
+  const current = () => draftBy(281);
+  await review(await current(), `m${primary.id}`, member);
+  await review(await current(), 'ts', member);
+  const displayed = edits().at(-1).args;
+  const keys = displayed.reply_markup.inline_keyboard.flat().map(({ text }) => text);
+  assert.ok(keys.some((text) => text.includes('Image & Design')));
+  assert.ok(keys.some((text) => text.includes('LLM & Coding')));
+  assert.ok(keys.every((text) => !text.includes('3D & Simulation')));
+  await review(await current(), `s${design.id}`, member);
+  assert.deepEqual((await current()).metadata.secondary_topic_ids, [design.id]);
+  const edited = await panel(`resources/${(await current()).id}`, 'PATCH', {
+    revision: (await current()).revision, secondary_topic_ids: [design.id, coding.id],
+  }, cookie);
+  assert.equal(edited.status, 200);
+
+  await review(await current(), 't', member);
+  assert.match(edits().at(-1).args.text, /Reply.*تگ‌های تازه/u);
+  const previewMessage = wire(899, 10, edits().at(-1).args.text, {
+    from: { id: 888, is_bot: true, username: 'DevYar_bot', first_name: 'DevYar' },
+  });
+  const before = (await current()).topics;
+  await message(reply(283, previewMessage, 'تگ کاربر دیگر', { from: admin }));
+  assert.deepEqual((await current()).topics, before);
+  await message(reply(284, previewMessage, 'WebGL، Depth Buffer, dithering'));
+  assert.deepEqual((await current()).topics, [...before, 'WebGL', 'Depth Buffer']);
+  assert.equal(edits().at(-1).args.message_id, 899);
+  assert.ok(edits().at(-1).args.reply_markup.inline_keyboard.flat().some(({ text }) => text === 'تگ‌ها'));
+  assert.equal(calls.filter(({ method }) => method === 'sendMessage').length, 1);
+  await review(await current(), 'a', member);
+  const published = await current();
+  assert.deepEqual(published.metadata.secondary_topic_ids, [design.id, coding.id]);
+  assert.deepEqual(calls.filter(({ method }) => method === 'forwardMessage').map(({ args }) => args.message_thread_id), [16]);
+});
+
 test('expires temporary messages and keeps approved internal content out of the shared API', async () => {
   const root = wire(301, 9, 'محتوای محرمانهٔ تیم');
   await message(root);

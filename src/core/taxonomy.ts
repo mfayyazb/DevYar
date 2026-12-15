@@ -9,6 +9,12 @@ export type LibraryTopic = {
 export type LibrarySubject = { id: number; name: string; active: number };
 export type Taxonomy = { topics: LibraryTopic[]; subjects: LibrarySubject[] };
 
+export function secondaryTopicChoices(catalog: Taxonomy, primary: unknown) {
+  if (!positiveId(primary)) return [];
+  return catalog.topics.filter(({ active, id, parent_id }) =>
+    active && id !== primary && (parent_id === null || parent_id === primary));
+}
+
 export async function taxonomy(db: D1Database): Promise<Taxonomy> {
   const [topics, subjects] = await db.batch([
     db.prepare('SELECT * FROM library_topics ORDER BY id'),
@@ -112,10 +118,9 @@ export function inferTaxonomy(draft: Draft, catalog: Taxonomy, suggestion: Recor
   const detected = explicitChoice ? proposed : named ?? byThread;
   const primary = metadata.primary_topic_id !== undefined ? metadata.primary_topic_id :
     roots.find(({ id }) => id === (detected?.parent_id ?? detected?.id))?.id ?? (explicitChoice ? null : undefined);
-  const children = activeTopics.filter(({ parent_id }) => parent_id !== null && parent_id === primary);
-  const proposedChildren = Array.isArray(suggestion.secondary_topic_ids) ? suggestion.secondary_topic_ids : [];
-  const secondary = metadata.secondary_topic_ids ?? children.filter(({ id, name }) =>
-    proposedChildren.includes(id) || id === detected?.id || matches(name)).map(({ id }) => id);
+  const proposedSecondary = Array.isArray(suggestion.secondary_topic_ids) ? suggestion.secondary_topic_ids : [];
+  const secondary = metadata.secondary_topic_ids ?? secondaryTopicChoices(catalog, primary).filter(({ id, name }) =>
+    proposedSecondary.includes(id) || id === detected?.id || matches(name)).map(({ id }) => id);
   const proposedSubjects = Array.isArray(suggestion.subject_ids) ? suggestion.subject_ids : [];
   const regexSubjects = new Set(subjectPatterns.filter(([, pattern]) => pattern.test(evidence)).map(([id]) => id));
   const subjects = metadata.subject_ids ?? catalog.subjects.filter(({ id, name, active }) =>
@@ -137,9 +142,9 @@ export function editTaxonomy(metadata: ResourceMeta, input: Record<string, unkno
     if (!Array.isArray(chosen) || chosen.some((id) => !ids.includes(id))) throw new InputError('یکی از گزینه‌ها معتبر نیست.');
     return [...new Set(chosen)] as number[];
   };
-  const childIds = catalog.topics.filter(({ parent_id, active }) => active && parent_id !== null && parent_id === primary).map(({ id }) => id);
+  const secondaryIds = secondaryTopicChoices(catalog, primary).map(({ id }) => id);
   return { ...metadata, primary_topic_id: primary as number | null | undefined,
-    secondary_topic_ids: allowed('secondary_topic_ids', childIds, metadata.secondary_topic_ids ?? []),
+    secondary_topic_ids: allowed('secondary_topic_ids', secondaryIds, metadata.secondary_topic_ids ?? []),
     subject_ids: input.subject_ids === undefined ? metadata.subject_ids :
       allowed('subject_ids', catalog.subjects.filter(({ active }) => active).map(({ id }) => id), metadata.subject_ids ?? []) };
 }

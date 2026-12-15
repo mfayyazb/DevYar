@@ -2,7 +2,7 @@ import { secretMatches, settings, type Env, type Settings } from '../config.ts';
 import { Store, readResource, resourceSelect, type ResourceRow } from '../db/store.ts';
 import { categories, clipped, isCategory, isKind, kinds, maxResourceKinds, now, positiveId, resourceCategories,
   resourceKinds, type Draft, type Resource } from '../core/model.ts';
-import { categoryTag } from '../core/extractor.ts';
+import { categoryTag, uniqueTags } from '../core/extractor.ts';
 import { buildContext, contextDraft } from '../core/context-builder.ts';
 import { edit, publicationFor, revisionMatches } from '../core/resources.ts';
 import { search } from '../core/search.ts';
@@ -14,7 +14,7 @@ import { cached, mentioned, textOf, topicNameOf, topicOf, type Callback, type Te
 import { publish } from './publication.ts';
 import { awaitingInvite, botRole, identify, manages, redeemInvite } from '../core/membership.ts';
 import { finishCapture, readyDraft } from './processing.ts';
-import { taxonomy, taxonomyForSource, type Taxonomy } from '../core/taxonomy.ts';
+import { secondaryTopicChoices, taxonomy, taxonomyForSource, type Taxonomy } from '../core/taxonomy.ts';
 import { taxonomyCommand } from './taxonomy.ts';
 
 const ok = () => Response.json({ ok: true });
@@ -23,11 +23,15 @@ const aiOffline = 'هوش مصنوعی متصل نیست.';
 const code = (resource: Resource, action: string) => `d:${resource.id}:${resource.revision.toString(36)}:${action}`;
 const shown = (resource: Resource) => resource.pending_update ?? resource;
 const reviewable = (resource: Resource) => resource.status === 'pending' || resource.pending_update !== null;
+const splitTags = (text: string) => text.split(/[،,\n]/u).map((tag) => tag.trim()).filter(Boolean);
+const tagGuide = 'روی همین پیام Reply بزنید و تگ‌های تازه را با ویرگول بفرستید. نمونه: WebGL، انیمیشن';
+const secondaryGuide = 'تاپیک‌های مرتبط را انتخاب کنید. انتشار در تاپیک اصلی انجام می‌شود.';
 const draftSignature = (draft: Draft) => JSON.stringify([draft.content, draft.category, draft.links, draft.source_message_ids,
   draft.metadata.secondary_categories, draft.metadata.attachments, draft.metadata.telegram?.context_digest,
   draft.metadata.telegram?.context_complete, draft.metadata.telegram?.protected]);
 
 const buttonFor = (resource: Resource, text: string, action: string) => ({ text, callback_data: code(resource, action) });
+const backButton = (resource: Resource) => [[buttonFor(resource, 'بازگشت', 'v')]];
 function keyboard(resource: Resource): Keyboard {
   const button = (text: string, action: string) => buttonFor(resource, text, action);
   return [
@@ -38,7 +42,7 @@ function keyboard(resource: Resource): Keyboard {
   ];
 }
 
-type PreviewTarget = { replyTo?: number; editId?: number; controls?: Keyboard };
+type PreviewTarget = { replyTo?: number; editId?: number; controls?: Keyboard; guide?: string; tagEditor?: number };
 async function preview(store: Store, config: Settings, resource: Resource, client: TelegramClient, chat: number, topic: number,
   target: PreviewTarget = {}) {
   const draft = shown(resource);
@@ -58,10 +62,12 @@ async function preview(store: Store, config: Settings, resource: Resource, clien
   const candidates = !target.controls && resource.status === 'pending' ? await store.originCandidates(resource.id) : [];
   const controls = target.controls ?? (reviewable(resource) ? [...keyboard(resource), ...candidates.map(({ title }, index) =>
     [buttonFor(resource, `ثبت منشأ برای ${clipped(title, 43)}`, `j${index}`)])] : []);
+  const display = target.guide ? `${clipped(text, 3798 - target.guide.length)}\n\n${target.guide}` : clipped(text, 3800);
   let messageId = target.editId;
-  if (messageId) await client.editText(chat, messageId, clipped(text, 3800), controls);
-  else messageId = sentId(await client.send(chat, topic, clipped(text, 3800), target.replyTo, controls));
-  await store.rememberPreview(chat, topic, messageId, resource, candidates.map(({ id }) => id));
+  if (messageId) await client.editText(chat, messageId, display, controls);
+  else messageId = sentId(await client.send(chat, topic, display, target.replyTo, controls));
+  await store.rememberPreview(chat, topic, messageId, { id: resource.id, revision: resource.revision,
+    originTargets: candidates.map(({ id }) => id), tagEditor: target.tagEditor });
 }
 
 type TaxonomyMenu = 'tm' | 'ts' | 'su';
@@ -69,8 +75,9 @@ const taxonomyPageSize = 10;
 
 function taxonomyChoices(resource: Resource, catalog: Taxonomy, mode: TaxonomyMenu) {
   const { primary_topic_id } = shown(resource).metadata;
-  return mode === 'su' ? catalog.subjects.filter(({ active }) => active) : catalog.topics.filter(({ active, parent_id }) =>
-    active && (mode === 'tm' ? parent_id === null : parent_id !== null && parent_id === primary_topic_id));
+  if (mode === 'su') return catalog.subjects.filter(({ active }) => active);
+  if (mode === 'ts') return secondaryTopicChoices(catalog, primary_topic_id);
+  return catalog.topics.filter(({ active, parent_id }) => active && parent_id === null);
 }
 
 function taxonomyKeyboard(resource: Resource, catalog: Taxonomy, mode: TaxonomyMenu, page: number): Keyboard {
@@ -114,6 +121,44 @@ function kindKeyboard(resource: Resource): Keyboard {
 function parent(message: TelegramMessage) {
   const reply = message.reply_to_message;
   return reply?.chat?.id === message.chat.id && positiveId(reply.message_id) && positiveId(reply.date) ? reply : null;
+}
+
+function previewReply(message: TelegramMessage, config: Settings) {
+  const original = parent(message);
+  return original?.from?.is_bot && original.from.username?.toLowerCase() === config.username &&
+    topicOf(original) === topicOf(message) ? original : null;
+}
+
+async function appendTagsFromReply(store: Store, client: TelegramClient, config: Settings, message: TelegramMessage) {
+  const sender = message.from?.id;
+  const text = message.text?.trim();
+  if (!sender || !text || text.startsWith('/') || mentioned(message, config)) return false;
+  const original = previewReply(message, config);
+  if (!original) return false;
+  const chat = message.chat.id;
+  const topic = topicOf(message);
+  const marker = (await store.message(chat, original.message_id))?.metadata.preview;
+  if (!marker || marker.tagEditor !== sender) return false;
+  if (!manages(await botRole(store.db, config, sender))) return true;
+  const resource = await store.resource(marker.id);
+  if (!resource || resource.metadata.telegram?.chat_id !== chat || resource.metadata.telegram.topic_id !== topic) return true;
+  const editId = original.message_id;
+  if (!reviewable(resource) || !revisionMatches(resource, marker.revision)) {
+    await preview(store, config, resource, client, chat, topic, { editId });
+    return true;
+  }
+  const previous = shown(resource).topics;
+  const topics = uniqueTags([...previous, ...splitTags(text)], 31);
+  if (topics.length > 30 || topics.length === previous.length) {
+    const guide = topics.length > 30 ? 'برای هر منبع حداکثر ۳۰ تگ می‌شود ذخیره کرد.' : 'تگ تازه‌ای پیدا نشد.';
+    await preview(store, config, resource, client, chat, topic, { editId, tagEditor: sender,
+      controls: backButton(resource), guide: `${guide}\n${tagGuide}` });
+    return true;
+  }
+  const updated = await edit(store, resource, { topics });
+  const current = updated ?? await store.resource(resource.id);
+  if (current) await preview(store, config, current, client, chat, topic, { editId });
+  return true;
 }
 
 async function capture(store: Store, client: TelegramClient, env: Env, config: Settings, message: TelegramMessage) {
@@ -254,12 +299,11 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
     case 'tags':
     case 'retry': {
       if (!admin || !groupScope(message, config)) return send('این دستور در تاپیک اصلی برای مدیر قابل استفاده است.');
-      const original = parent(message);
-      const ownPreview = original?.from?.is_bot && original.from.username?.toLowerCase() === config.username && topicOf(original) === topic;
-      const marker = ownPreview && (await store.message(chat, original.message_id))?.metadata.preview;
+      const original = previewReply(message, config);
+      const marker = original && (await store.message(chat, original.message_id))?.metadata.preview;
       const match = marker ? ['', marker.id, String(marker.revision)] : name === 'retry' ? /^([a-f0-9-]{36})\s+(\d+)$/.exec(rest) :
         /^[^\n]+\nشناسه: ([a-f0-9-]{36}) \| بازبینی: (\d+)(?:\n|$)/u.exec(original?.text ?? '');
-      if (!match || (name !== 'retry' && !ownPreview)) {
+      if (!match || (name !== 'retry' && !original)) {
         return send('این دستور را در پاسخ به پیام پیش‌نمایش DevYar بفرستید.');
       }
       const resource = await store.resource(match[1]);
@@ -271,7 +315,7 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
         const queued = await store.publication(resource, { ...status, status: 'queued', error: undefined });
         if (queued) {
           await publish(store, queued, client, config);
-          if (ownPreview) await preview(store, config, await store.resource(queued.id) ?? queued, client, chat, topic,
+          if (original) await preview(store, config, await store.resource(queued.id) ?? queued, client, chat, topic,
             { editId: original.message_id });
         }
         return send('وضعیت درخواست انتشار بررسی شد.');
@@ -279,7 +323,7 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
       if (!original || !reviewable(resource)) return send('این پیش‌نمایش دیگر در صف بازبینی نیست.');
       let updated: Resource | null;
       try {
-        const change = name === 'tags' ? { topics: rest.split(/[،,\n]/u).map((tag) => tag.trim()).filter(Boolean) } :
+        const change = name === 'tags' ? { topics: splitTags(rest) } :
           object(JSON.parse(rest));
         updated = await edit(store, resource, change);
       } catch (error) {
@@ -334,7 +378,7 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
     await client.editText(chat, editId, `پیام به‌عنوان منشأ ثبت شد.\n${(await store.resource(target))?.title ?? ''}`, []);
     return;
   }
-  const back = [[buttonFor(resource, 'بازگشت', 'v')]];
+  const back = backButton(resource);
   const menu = /^(tm|ts|su)(\d*)$/.exec(action);
   const selection = /^([msu])(\d+)$/.exec(action);
   if (menu || selection) {
@@ -342,10 +386,12 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
     if (menu) {
       const mode = menu[1] as TaxonomyMenu;
       const choices = taxonomyChoices(resource, catalog, mode);
-      await client.answer(query.id, choices.length ? '' : mode === 'ts' && !shown(resource).metadata.primary_topic_id ?
-        'ابتدا تاپیک اصلی را انتخاب کنید.' : mode === 'su' ? 'با /subjects موضوعات را مدیریت کنید.' : 'با /topics تاپیک‌ها را مدیریت کنید.');
+      const guide = mode === 'ts' ? choices.length ? secondaryGuide :
+        shown(resource).metadata.primary_topic_id ? 'تاپیک مرتبط دیگری در کتابخانه ثبت نشده است.' : 'ابتدا تاپیک اصلی را انتخاب کنید.' :
+        !choices.length ? (mode === 'su' ? 'موضوع فعالی در کتابخانه ثبت نشده است.' : 'تاپیک اصلی فعالی در کتابخانه ثبت نشده است.') : undefined;
+      await client.answer(query.id, '');
       return preview(store, config, resource, client, chat, topic, { editId,
-        controls: taxonomyKeyboard(resource, catalog, mode, Number(menu[2] || 0)) });
+        controls: taxonomyKeyboard(resource, catalog, mode, Number(menu[2] || 0)), guide });
     }
     if (!selection) return;
     const id = Number(selection[2]);
@@ -360,7 +406,8 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
       if (updated) {
         const index = taxonomyChoices(updated, catalog, mode).findIndex((item) => item.id === id);
         await preview(store, config, updated, client, chat, topic, { editId,
-          controls: taxonomyKeyboard(updated, catalog, mode, Math.floor(Math.max(index, 0) / taxonomyPageSize)) });
+          controls: taxonomyKeyboard(updated, catalog, mode, Math.floor(Math.max(index, 0) / taxonomyPageSize)),
+          guide: mode === 'ts' ? secondaryGuide : undefined });
       }
     } catch (error) {
       if (!(error instanceof InputError)) throw error;
@@ -369,15 +416,14 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
     return;
   }
   if (action === 'v' || action === 'e' || action === 't' || action === 'c' || action === 'k') {
-    await client.answer(query.id, action === 't' ? 'روی همین پیام ریپلای کنید و /tags تگ۱، تگ۲ را بفرستید.' :
-      action === 'e' ? 'روی همین پیام ریپلای کنید و /edit {"title":"عنوان"} را بفرستید.' : '');
+    await client.answer(query.id, action === 'e' ? 'روی همین پیام ریپلای کنید و /edit {"title":"عنوان"} را بفرستید.' : '');
     if (action === 'v') return preview(store, config, resource, client, chat, topic, { editId });
     if (action === 'c') {
       return preview(store, config, resource, client, chat, topic, { editId, controls: categoryKeyboard(resource, config) });
     }
-    if (action === 'e' || action === 't') {
-      return preview(store, config, resource, client, chat, topic, { editId, controls: back });
-    }
+    if (action === 'e') return preview(store, config, resource, client, chat, topic, { editId, controls: back });
+    if (action === 't') return preview(store, config, resource, client, chat, topic, { editId, controls: back, guide: tagGuide,
+      tagEditor: query.from.id });
     return preview(store, config, resource, client, chat, topic, { editId, controls: kindKeyboard(resource) });
   }
   if (/^[ckp]\d+$/.test(action)) {
@@ -464,6 +510,7 @@ export async function webhook(request: Request, env: Env, store: Store, fetcher 
         manages(await botRole(store.db, config, message.from?.id))) await command(store, client, config, message);
     return ok();
   }
+  if (update.message && await appendTagsFromReply(store, client, config, message)) return ok();
   const standalone = !message.reply_to_message && mentioned(message, config);
   const saved = cached(message, config);
   const earlier = parent(message);

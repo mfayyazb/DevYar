@@ -27,7 +27,7 @@ export type Entity = { type: string; offset: number; length: number; url?: strin
 export type MessageMeta = {
   entities?: Entity[]; attachments?: Attachment[]; forward_origin?: unknown;
   protected?: boolean; snapshot?: boolean; service?: boolean; command?: boolean; preview_claimed?: boolean; media_group?: string;
-  preview?: { id: string; revision: number; originTargets?: string[] };
+  preview?: { id: string; revision: number; originTargets?: string[]; tagEditor?: number };
 };
 export type Message = {
   chat_id: number; message_id: number; topic_id: number; reply_to_id: number | null;

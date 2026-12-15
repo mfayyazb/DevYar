@@ -286,12 +286,18 @@ function resourceForm(row) {
     check.checked = selected.includes(id);
     return make('label', [check, el('span', label)], { class: 'check' });
   });
-  const children = el('div', null, { class: 'columns' });
-  function showChildren() {
-    const choices = definitions.topics.filter(({ active, parent_id }) => active && parent_id !== null && parent_id === Number(first.value));
-    const selected = Number(first.value) === originalPrimary ? work?.metadata.secondary_topic_ids ?? [] : [];
-    children.replaceChildren(...checkboxes('secondary_topic_ids', choices, selected));
-    children.parentElement?.toggleAttribute('hidden', !choices.length);
+  const secondary = el('div', null, { class: 'columns' });
+  const selectedSecondary = new Set(work?.metadata.secondary_topic_ids ?? []);
+  function showSecondary() {
+    for (const choice of secondary.querySelectorAll('input')) {
+      if (choice.checked) selectedSecondary.add(Number(choice.value));
+      else selectedSecondary.delete(Number(choice.value));
+    }
+    const primary = Number(first.value);
+    const choices = primary ? definitions.topics.filter(({ active, id, parent_id }) =>
+      active && id !== primary && (parent_id === null || parent_id === primary)) : [];
+    secondary.replaceChildren(...checkboxes('secondary_topic_ids', choices, [...selectedSecondary]));
+    secondary.parentElement?.toggleAttribute('hidden', !choices.length);
   }
   const subjects = checkboxes('subject_ids', definitions.subjects.filter(({ active }) => active), work?.metadata.subject_ids ?? []);
   const form = make('form', [
@@ -299,7 +305,7 @@ function resourceForm(row) {
     ...(textEditable ? [field('متن منبع', input('content', work?.content, 'textarea'))] : []),
     field('خلاصه', input('summary', work?.summary, 'textarea')),
     field('تاپیک اصلی انتشار', first),
-    make('fieldset', [el('legend', 'تاپیک‌های فرعی'), children]),
+    make('fieldset', [el('legend', 'تاپیک‌های فرعی'), secondary]),
     make('fieldset', [el('legend', 'موضوعات'), make('div', subjects, { class: 'columns' })]),
     tagEditor(work?.topics), linkEditor(work?.links),
     make('details', [el('summary', 'اطلاعات تکمیلی'), field('ویژگی‌های منبع (JSON)',
@@ -308,8 +314,8 @@ function resourceForm(row) {
     ...(!editing ? [field('نمایش در کتابخانه', select('visibility', [['shared', 'اشتراکی'], ['internal', 'داخلی']]))] : []),
     el('button', editing ? 'ذخیرهٔ تغییرات' : 'ایجاد پیش‌نویس', { type: 'submit', class: 'primary' }),
   ]);
-  showChildren();
-  first.addEventListener('change', showChildren);
+  showSecondary();
+  first.addEventListener('change', showSecondary);
   const draftKey = crypto.randomUUID();
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -317,7 +323,7 @@ function resourceForm(row) {
       const data = new FormData(form);
       const primary = Number(first.value) || null;
       const routing = primary !== (originalPrimary ?? null) ? { primary_topic_id: primary } : {};
-      const children = data.getAll('secondary_topic_ids').map(Number);
+      const secondaryIds = data.getAll('secondary_topic_ids').map(Number);
       const selectedSubjects = data.getAll('subject_ids').map(Number);
       const activePrimary = primaryOptions.some(({ id, active }) => id === primary && active);
       const oldSubjects = new Set(work?.metadata.subject_ids ?? []);
@@ -334,7 +340,7 @@ function resourceForm(row) {
       try { extras = JSON.parse(data.get('extras')); } catch { throw new Error('اطلاعات تکمیلی باید JSON معتبر باشد.'); }
       const changes = { ...(data.get('title').trim() ? { title: data.get('title') } : {}),
         summary: data.get('summary') || null, ...(editing || kinds.length ? { kinds } : {}),
-        ...routing, ...(activePrimary ? { secondary_topic_ids: children } : {}),
+        ...routing, ...(activePrimary ? { secondary_topic_ids: secondaryIds } : {}),
         ...(subjectsChanged ? { subject_ids: selectedSubjects } : {}), ...(editing || topics.length ? { topics } : {}),
         ...(editing || links.length ? { links } : {}), ...(textEditable ? { content: data.get('content') } : {}), extras };
       const updated = editing ? await api(`resources/${row.id}`, 'PATCH', { ...changes, revision: row.revision }) :

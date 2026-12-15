@@ -178,9 +178,9 @@ export class Store {
     return row && readMessage(row);
   }
 
-  async rememberPreview(chat: number, topic: number, message: number, resource: Resource, originTargets?: string[]) {
+  async rememberPreview(chat: number, topic: number, message: number, preview: NonNullable<MessageMeta['preview']>) {
     const time = now();
-    const metadata: MessageMeta = { service: true, command: true, preview: { id: resource.id, revision: resource.revision, originTargets } };
+    const metadata: MessageMeta = { service: true, command: true, preview };
     await this.db.prepare(`INSERT INTO messages(chat_id,topic_id,message_id,metadata,created_at,updated_at)
       VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id,message_id) DO UPDATE SET metadata=excluded.metadata
       WHERE json_extract(messages.metadata,'$.preview.revision') IS NULL OR
