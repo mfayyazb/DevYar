@@ -1,4 +1,4 @@
-import { now, type Draft, type Message, type MessageMeta, type Publication, type Resource, type ResourceOrigin } from '../core/model.ts';
+import { canonicalKind, now, type Draft, type Message, type MessageMeta, type Publication, type Resource, type ResourceOrigin } from '../core/model.ts';
 
 type JsonColumns = 'topics' | 'links' | 'source_message_ids' | 'metadata' | 'pending_update';
 export type ResourceRow = Omit<Resource, JsonColumns | 'extras'> & Record<JsonColumns, string | null> & { extras: string; resolved_links: string };
@@ -6,11 +6,19 @@ type MessageRow = Omit<Message, 'metadata'> & { metadata: string };
 const encode = JSON.stringify;
 const parse = <T>(value: string | null, fallback: T): T => value === null ? fallback : JSON.parse(value);
 export const readMessage = (row: MessageRow): Message => ({ ...row, metadata: parse<MessageMeta>(row.metadata, {}) });
-export const readResource = ({ resolved_links, ...row }: ResourceRow): Resource => ({
-  ...row, topics: parse(row.topics, []), links: parse(resolved_links, []),
-  extras: parse(row.extras, {}), metadata: parse(row.metadata, {}),
-  source_message_ids: parse(row.source_message_ids, []), pending_update: parse(row.pending_update, null),
-});
+function readDraft(draft: Omit<Draft, 'kind'> & { kind: string }): Draft {
+  const { additional_kinds, ...metadata } = (draft.metadata ?? {}) as Draft['metadata'] & { additional_kinds?: unknown };
+  const advertisement = metadata.advertisement || draft.kind === 'advertisement' ||
+    (Array.isArray(additional_kinds) && additional_kinds.includes('advertisement'));
+  return { ...draft, kind: canonicalKind(draft.kind) ?? 'idea', metadata: { ...metadata, advertisement: advertisement || undefined } };
+}
+
+export function readResource({ resolved_links, ...row }: ResourceRow): Resource {
+  const draft = readDraft({ ...row, topics: parse(row.topics, []), links: parse(resolved_links, []),
+    extras: parse(row.extras, {}), metadata: parse(row.metadata, {}), source_message_ids: parse(row.source_message_ids, []) });
+  const pending = parse<Draft | null>(row.pending_update, null);
+  return { ...row, ...draft, extras: draft.extras, channel: draft.channel ?? null, pending_update: pending && readDraft(pending) };
+}
 
 export const resourceColumns = `resources.*, (SELECT json_group_array(json_object('url', url, 'type', role,
   'label', label, 'is_primary', json(CASE is_primary WHEN 1 THEN 'true' ELSE 'false' END)))

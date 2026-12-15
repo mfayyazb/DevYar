@@ -2,11 +2,11 @@ import { response } from '../api/routes.ts';
 import { boundedInt, settings, type Env } from '../config.ts';
 import { analyze } from '../ai/provider.ts';
 import { extract, normalize } from '../core/extractor.ts';
-import { isCategory, isKind, kinds, linkTypes, maxResourceKinds, now, originalPost, positiveId } from '../core/model.ts';
+import { canonicalKind, isCategory, kindLabels, kinds, linkTypes, now, originalPost, positiveId } from '../core/model.ts';
 import { changeUser, createInvite } from '../core/membership.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { categoryLabels, configView, runtimeEnv, savedSettings, saveSettings } from '../core/runtime-settings.ts';
-import { kindFilter, searchTaxonomy, tagFilter, tagVariants } from '../core/search.ts';
+import { searchKind, searchTaxonomy, tagFilter, tagVariants } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
 import { resourceChannelSearch, resourceLinkSearch, type Store } from '../db/store.ts';
 import { TelegramClient, TelegramFailure } from '../telegram/client.ts';
@@ -37,7 +37,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (path === 'logout' && method === 'POST') return sessionResponse(clearSession());
   if (!await hasSession(request, env)) return response({ error: 'ابتدا وارد پنل شوید.' }, 401);
   if (path === 'session' && method === 'GET') return response({ categories: categoryLabels(await runtimeEnv(env)),
-    kinds, maxResourceKinds, linkTypes, taxonomy: await taxonomy(env.DB) });
+    kinds, kindLabels, linkTypes, taxonomy: await taxonomy(env.DB) });
   const syncName = /^taxonomy\/topics\/([1-9]\d*)\/sync-name$/.exec(path);
   if (syncName && method === 'POST') {
     const id = Number(syncName[1]);
@@ -175,8 +175,8 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     if (body.service === 'ai') {
       const content = 'Excalidraw is a tool for drawing software architecture diagrams. Summarize the described tool.';
       const draft = { ...extract([{ text: content, metadata: {} }], content, []), metadata: {}, source_message_ids: [] };
-      const { draft: analyzed, error } = await analyze(draft, active, false);
-      const result = { connected: Boolean(analyzed.summary), model: active.AI_MODEL ?? null, error };
+      const { draft: analyzed, suggestedKind, error } = await analyze(draft, active, false);
+      const result = { connected: Boolean(analyzed.summary), model: active.AI_MODEL ?? null, suggested_kind: suggestedKind, error };
       await saveProbe(env.DB, 'ai', result);
       return response(result);
     }
@@ -194,10 +194,10 @@ export async function panelApi(request: Request, env: Env, store: Store) {
         ${resourceLinkSearch} || ' ' || ${resourceChannelSearch}`)},?)>0)`];
     const values: (string | number)[] = [state, state, query, query];
     searchTaxonomy(url.searchParams, conditions, values);
+    searchKind(url.searchParams.get('kind'), conditions, values);
     for (const [param, sql, valid] of [
       ['category', 'category=?', isCategory],
       ['related', "EXISTS(SELECT 1 FROM json_each(resources.metadata,'$.secondary_categories') WHERE value=?)", isCategory],
-      ['kind', kindFilter, isKind],
       ['publication', "json_extract(metadata,'$.telegram.publication.status')=?", (value: string) =>
         ['queued','sending','published','failed','uncertain','skipped'].includes(value)],
     ] as const) {
@@ -219,16 +219,17 @@ export async function panelApi(request: Request, env: Env, store: Store) {
       }
       conditions.push(sql); values.push(Math.floor(start / 1000) + delta);
     }
-    const page = await env.DB.prepare(`SELECT id, title, kind, json_extract(metadata,'$.additional_kinds') AS additional_kinds,
+    const page = await env.DB.prepare(`SELECT id, title, kind,
       category, topics, channel, source, status, revision, created_at, updated_at,
       json_extract(metadata, '$.telegram.publication.status') AS publication
       FROM resources WHERE ${conditions.join(' AND ')}
-      ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).bind(...values, limit + 1, offset).all();
-    return response({ items: page.results.slice(0, limit), next: page.results.length > limit ? offset + limit : null });
+      ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).bind(...values, limit + 1, offset).all<Record<string, unknown>>();
+    return response({ items: page.results.slice(0, limit).map((row) => ({ ...row, kind: canonicalKind(row.kind) ?? 'idea' })),
+      next: page.results.length > limit ? offset + limit : null });
   }
   if (path === 'resources' && method === 'POST') {
     const input = await jsonObject(request);
-    const result = await submit(store, { ...input, source: 'web', submitted_by: 'panel-admin' }, request.headers.get('idempotency-key'));
+    const result = await submit(store, { ...input, source: 'web', submitted_by: 'panel-admin' }, request.headers.get('idempotency-key'), await runtimeEnv(env));
     return response(result.resource, result.inserted ? 201 : 200);
   }
   if (path === 'messages' && method === 'GET') {

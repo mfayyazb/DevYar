@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { auth, response } from '../api/routes.ts';
 import type { Env } from '../config.ts';
 import type { Store } from '../db/store.ts';
-import { isCategory, kinds } from '../core/model.ts';
+import { isCategory, kindInputs } from '../core/model.ts';
 import { categoryLabels, runtimeEnv } from '../core/runtime-settings.ts';
 import { isShared, listTopics, search, sharedView } from '../core/search.ts';
 
@@ -22,7 +22,7 @@ export async function mcp(request: Request, env: Env, store: Store) {
     description: 'Find approved shared DevYar resources. Search Persian or English with optional filters.',
     annotations: readOnlyHint,
     inputSchema: { query: z.string().max(300).optional(), category: z.string().refine(isCategory).optional(),
-      category_scope: z.enum(['primary','related']).optional(), kind: z.enum(kinds).optional(),
+      category_scope: z.enum(['primary','related']).optional(), kind: z.enum(kindInputs).optional(),
     topics: z.array(z.string().max(48)).max(20).optional(), has_repository: z.boolean().optional(),
     has_website: z.boolean().optional(), limit: recentLimit },
   }, async (args) => {

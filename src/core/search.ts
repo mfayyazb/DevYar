@@ -1,7 +1,7 @@
 import { boundedInt } from '../config.ts';
 import { readResource, resourceChannelSearch, resourceColumns, resourceLinkSearch, type Store, type ResourceRow } from '../db/store.ts';
 import { normalize, searchAliases, topicName } from './extractor.ts';
-import { isCategory, isKind, originalPost, positiveId, resourceCategories, resourceKinds, type Resource } from './model.ts';
+import { canonicalKind, isCategory, originalPost, positiveId, resourceCategories, storedKindKeys, type Resource } from './model.ts';
 import { InputError } from './validator.ts';
 
 const shared = "status = 'approved' AND visibility = 'shared'";
@@ -10,8 +10,18 @@ export const tagSql = (column: string) => `trim(lower(replace(replace(replace(re
 export const tagVariants = (value: string) => [...new Set(searchAliases(value).map((tag) => tag.replace(/[-_]/g, ' ')))];
 export const tagFilter = `EXISTS(SELECT 1 FROM json_each(resources.topics) item
   JOIN json_each(?) term ON ${tagSql('item.value')}=term.value)`;
-export const kindFilter = `? IN (SELECT resources.kind UNION ALL
-  SELECT value FROM json_each(resources.metadata, '$.additional_kinds'))`;
+export function searchKind(kind: string | null, conditions: string[], values: (string | number)[]) {
+  if (!kind) return;
+  const selected = canonicalKind(kind);
+  if (!selected) throw new InputError('نوع مطلب معتبر نیست.');
+  if (kind === 'advertisement') {
+    conditions.push(`(resources.kind='advertisement' OR json_extract(resources.metadata,'$.advertisement')=1 OR
+      EXISTS (SELECT 1 FROM json_each(resources.metadata,'$.additional_kinds') WHERE value='advertisement'))`);
+  } else {
+    conditions.push(`resources.kind IN (SELECT value FROM json_each(?))`);
+    values.push(JSON.stringify(storedKindKeys(selected)));
+  }
+}
 export const taxonomyFilters = {
   library_topic: `? IN (SELECT json_extract(resources.metadata,'$.primary_topic_id') UNION ALL
     SELECT value FROM json_each(resources.metadata,'$.secondary_topic_ids'))`,
@@ -30,7 +40,7 @@ export function searchTaxonomy(params: URLSearchParams, conditions: string[], va
 export const isShared = (resource: Resource) => resource.status === 'approved' && resource.visibility === 'shared';
 export function sharedView(resource: Resource) {
   const { id, title, summary, category, kind, topics, links, source, channel, created_at, updated_at, metadata, extras } = resource;
-  return { id, title, content: originalPost(resource), summary, category, categories: resourceCategories(resource), kind, kinds: resourceKinds(resource),
+  return { id, title, content: originalPost(resource), summary, category, categories: resourceCategories(resource), kind, kinds: [kind],
     topics, links, source, channel, created_at, updated_at, primary_topic_id: metadata.primary_topic_id ?? null,
     secondary_topic_ids: metadata.secondary_topic_ids ?? [], subject_ids: metadata.subject_ids ?? [], extras: extras ?? {},
     attachments: resource.metadata.attachments?.map(({ type, file_name, mime_type, file_size }) =>
@@ -43,7 +53,7 @@ export async function search(store: Store, params: URLSearchParams) {
   const kind = params.get('kind');
   const category = params.get('category');
   const categoryScope = params.get('category_scope');
-  if ((kind && !isKind(kind)) || (category && !isCategory(category))) throw new InputError('Invalid kind or category');
+  if (category && !isCategory(category)) throw new InputError('Invalid category');
   const limit = boundedInt(params.get('limit'), 20, 1, 100);
   const offset = boundedInt(params.get('offset'), 0, 0, 100000);
   const topics = [...new Set(params.getAll('topics').flatMap((value) => value.split(',')).map(topicName).filter(Boolean))].slice(0, 20);
@@ -57,10 +67,7 @@ export async function search(store: Store, params: URLSearchParams) {
     args.push(category);
     if (categoryScope !== 'primary' && categoryScope !== 'related') args.push(category);
   }
-  if (kind) {
-    where.push(kindFilter);
-    args.push(kind);
-  }
+  searchKind(kind, where, args);
   for (const [flag, type] of [['has_repository', 'repository'], ['has_website', 'website']]) {
     const value = params.get(flag);
     if (value === null) continue;

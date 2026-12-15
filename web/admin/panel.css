@@ -29,8 +29,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   outline: 2px solid #228961; outline-offset: 2px;
 }
 .primary { color: white; background: var(--accent); border-color: var(--accent); }
-.kind-option { border-radius: 999px; }
-.kind-option[aria-pressed="true"] { color: white; background: var(--accent); border-color: var(--accent); }
 .quiet { color: var(--muted); background: transparent; }
 .danger { color: var(--danger); }
 .brand { font-size: 1.3rem; font-weight: 800; line-height: 1.2; color: var(--accent); }

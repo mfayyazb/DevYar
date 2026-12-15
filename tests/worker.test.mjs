@@ -54,8 +54,14 @@ before(async () => {
   await env.DB.prepare("UPDATE resources SET links=?,channel='@legacy' WHERE id='legacy'")
     .bind(json([{ url: 'https://example.com/demo', type: 'demo' }])).run();
   await migration('0007_resource_links_origins.sql');
+  await env.DB.prepare("UPDATE resources SET kind='mcp',metadata=?,pending_update=? WHERE id='legacy'")
+    .bind(json({ additional_kinds: ['library', 'advertisement'] }),
+      json({ title: 'ویرایش', kind: 'template', metadata: { additional_kinds: ['advertisement'] } })).run();
+  const beforeKindMigration = await store.resource('legacy');
+  await migration('0008_single_resource_kind.sql');
   legacy = { record: await store.resource('legacy'), settings: await env.DB.prepare('SELECT * FROM app_settings').first(),
-    topic: await env.DB.prepare('SELECT thread_id FROM library_topics LIMIT 1').first('thread_id'), origins: await store.origins('legacy') };
+    topic: await env.DB.prepare('SELECT thread_id FROM library_topics LIMIT 1').first('thread_id'), origins: await store.origins('legacy'),
+    raw: await env.DB.prepare("SELECT kind,metadata,pending_update FROM resources WHERE id='legacy'").first(), beforeKindMigration };
 });
 beforeEach(async (context) => {
   panelTestClient++;
@@ -191,6 +197,10 @@ test('migration preserves an old combined category, tags, pending edit and topic
   assert.equal(legacy.topic, 30);
   assert.equal(legacy.record.links[0].type, 'demo');
   assert.equal(legacy.origins[0].channel, '@legacy');
+  assert.equal(legacy.beforeKindMigration.kind, 'skill');
+  assert.equal(legacy.raw.kind, 'skill');
+  assert.deepEqual(JSON.parse(legacy.raw.metadata), { advertisement: true });
+  assert.deepEqual(JSON.parse(legacy.raw.pending_update), { title: 'ویرایش', kind: 'prompt', metadata: { advertisement: true } });
 });
 
 test('extracts links, hashtags, captions, Persian and English aliases without AI', () => {
@@ -368,7 +378,7 @@ test('same-topic publication skips the forward and stale callbacks stay inactive
   await message(root);
   await message(reply(252, root, '@DevYar_bot'));
   const pending = await draftBy(251);
-  await review(pending, 'k4');
+  await review(pending, 'y4');
   await review(pending);
   assert.equal((await draftBy(251)).status, 'pending');
   await review(await draftBy(251));
@@ -376,12 +386,12 @@ test('same-topic publication skips the forward and stale callbacks stay inactive
   assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 0);
 });
 
-test('Telegram edits the same preview for multiple categories and kinds, a primary category, tags and approval', async () => {
+test('Telegram edits the same preview for categories, one resource kind, tags and approval', async () => {
   const root = wire(271, 10, 'این MCP در Excalidraw نقاشی می‌کند، با صدای مداد.');
   await message(root);
   await message(reply(272, root, '@DevYar_bot'));
   let resource = await draftBy(271);
-  assert.equal(resource.kind, 'mcp');
+  assert.equal(resource.kind, 'skill');
   assert.equal(resource.category, 'coding_software');
   assert.deepEqual(resource.metadata.secondary_categories, ['image_design']);
   assert.deepEqual(resource.topics, ['mcp']);
@@ -394,16 +404,20 @@ test('Telegram edits the same preview for multiple categories and kinds, a prima
   assert.equal(resource.category, 'image_design');
   assert.deepEqual(resource.metadata.secondary_categories, ['coding_software', 'video_audio']);
   await review(resource, 'k');
-  await review(resource, 'k1');
+  const kindButtons = calls.filter(({ method }) => method === 'editMessageText').at(-1).args.reply_markup.inline_keyboard.flat();
+  assert.equal(kindButtons.length, 10);
+  assert.deepEqual(kindButtons.filter(({ text }) => text.startsWith('✓')).map(({ text }) => text), ['✓ افزونهٔ دستیار']);
+  await review(resource, 'k1'); // A button from the old multiselect menu can only refresh it.
   resource = await draftBy(271);
-  assert.equal(resource.kind, 'mcp');
-  assert.deepEqual(resource.metadata.additional_kinds, ['tool']);
-  await review(resource, 'k0');
+  assert.equal(resource.kind, 'skill');
+  await review(resource, 'y0');
   resource = await draftBy(271);
-  assert.deepEqual(resource.metadata.additional_kinds, ['tool', 'repository']);
-  await review(resource, 'k1');
+  assert.equal(resource.kind, 'tool');
+  await review(resource, 'y1');
   resource = await draftBy(271);
-  assert.deepEqual(resource.metadata.additional_kinds, ['repository']);
+  assert.equal(resource.kind, 'library');
+  assert.equal(resource.metadata.additional_kinds, undefined);
+  assert.equal(resource.metadata.kind_selected, true);
   await review(resource, 't');
   const edits = () => calls.filter(({ method }) => method === 'editMessageText');
   const original = wire(899, 10, edits().at(-1).args.text, {
@@ -420,6 +434,54 @@ test('Telegram edits the same preview for multiple categories and kinds, a prima
   assert.deepEqual(edits().at(-1).args.reply_markup.inline_keyboard, []);
   const search = await callWorker('/api/v1/search?category=coding_software&topics=excalidraw', 'GET', env.API_READ_TOKEN);
   assert.deepEqual((await search.json()).items[0].categories, ['image_design', 'coding_software', 'video_audio']);
+});
+
+test('AI proposes one of the nine kinds in Telegram and the panel, and a manual override survives reanalysis', async (context) => {
+  let requests = 0;
+  const provider = context.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests++;
+    const body = JSON.parse(init.body);
+    assert.match(body.messages[0].content, /exactly one kind from tool, library, skill, model, prompt, tutorial, news, project, idea/);
+    const input = JSON.parse(body.messages[1].content);
+    assert.equal(input.hints.kind, requests === 3 ? 'prompt' : 'skill');
+    return aiReply(json({ kind: 'tutorial', summary: 'این نوشته روش ساخت یک افزونه برای دستیار کدنویسی را توضیح می‌دهد.' }));
+  });
+  const content = 'Codex Skill\nاین نوشته روش ساخت افزونه برای کدکس را مرحله‌به‌مرحله توضیح می‌دهد.';
+  const root = wire(961, 10, content);
+  await message(root);
+  await message(reply(962, root, '@DevYar_bot'));
+  assert.equal((await draftBy(961)).kind, 'tutorial');
+
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  const session = await (await panel('session', 'GET', undefined, cookie)).json();
+  assert.deepEqual(session.kinds, ['tool', 'library', 'skill', 'model', 'prompt', 'tutorial', 'news', 'project', 'idea']);
+  assert.equal(session.kindLabels.prompt, 'پرامپت یا قالب آماده');
+  const created = await panel('resources', 'POST', { content, visibility: 'shared' }, cookie, address, 'ai-single-kind');
+  assert.equal(created.status, 201);
+  let resource = await created.json();
+  assert.equal(resource.kind, 'tutorial');
+  assert.equal((await panel(`resources/${resource.id}`, 'PATCH', { revision: resource.revision, kinds: ['prompt', 'model'] }, cookie)).status, 400);
+  const edited = await panel(`resources/${resource.id}`, 'PATCH', { revision: resource.revision, kind: 'prompt' }, cookie);
+  assert.equal(edited.status, 200);
+  resource = await edited.json();
+  const refreshed = await panel(`resources/${resource.id}/analyze`, 'POST', { revision: resource.revision }, cookie);
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).kind, 'prompt');
+  assert.equal(provider.mock.callCount(), 3);
+});
+
+test('changing a resource kind preserves the advertising publication rule', async () => {
+  const root = wire(963, 10, 'آگهی: ابزار MCP برای ساخت دیاگرام');
+  await message(root);
+  await message(reply(964, root, '@DevYar_bot'));
+  let resource = await draftBy(963);
+  assert.equal(resource.metadata.advertisement, true);
+  await review(resource, 'y0');
+  resource = await draftBy(963);
+  assert.equal(resource.kind, 'tool');
+  await review(resource, 'a');
+  assert.equal((await draftBy(963)).metadata.telegram.publication.error, 'ads_disabled');
+  assert.ok(calls.every(({ method }) => method !== 'forwardMessage'));
 });
 
 test('Telegram shows related top-level topics and appends tags from a reply to the same preview', async () => {
@@ -711,7 +773,7 @@ test('Telegram saves a resource only after a successful AI response', async (con
       if (!recover) return new Response('', { status: 503 });
       return Response.json({ choices: [{ message: { content: json({
         title: 'رسم دیاگرام معماری با Excalidraw MCP', summary: 'این ابزار برای رسم دیاگرام معماری نرم‌افزار کاربرد دارد.',
-        kind: 'mcp', category: 'coding_software', secondary_categories: ['image_design'],
+        kind: 'skill', category: 'coding_software', secondary_categories: ['image_design'],
         topics: ['Excalidraw', 'MCP', 'رسم دیاگرام', 'خفن'],
       }) } }] });
     });
@@ -727,7 +789,7 @@ test('Telegram saves a resource only after a successful AI response', async (con
     assert.equal(approved.status, 'approved');
     assert.equal(approved.title, 'رسم دیاگرام معماری با Excalidraw MCP');
     assert.match(approved.summary, /معماری نرم‌افزار/);
-    assert.equal(approved.kind, 'mcp');
+    assert.equal(approved.kind, 'skill');
     assert.equal(approved.category, 'coding_software');
     assert.deepEqual(approved.metadata.secondary_categories, ['image_design']);
     assert.ok(approved.topics.includes('رسم دیاگرام'));
@@ -761,7 +823,7 @@ test('standalone mentions answer in their own topic without saving a resource or
 test('panel filters approved resources and merges tag aliases after confirming the count', async () => {
   const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
   const { id } = await (await submit({ content: 'نمونهٔ طراحی و برنامه‌نویسی', visibility: 'shared',
-    kinds: ['project','library','library'], categories: ['coding_software','image_design'], topics: ['Three.js', 'WebGPU'] }, 'tag-merge')).json();
+    kind: 'library', categories: ['coding_software','image_design'], topics: ['Three.js', 'WebGPU'] }, 'tag-merge')).json();
   await approve(id);
   const params = new URLSearchParams({ q: 'طراحی', category: 'coding_software', related: 'image_design',
     status: 'approved', kind: 'library', tag: 'threejs', from: '2000-01-01' });
@@ -775,8 +837,8 @@ test('panel filters approved resources and merges tag aliases after confirming t
   const search = await (await callWorker('/api/v1/search?category=image_design&category_scope=related&topics=webgpu&kind=library',
     'GET', env.API_READ_TOKEN)).json();
   assert.deepEqual(search.items.map((row) => row.id), [id]);
-  assert.equal(search.items[0].kind, 'project');
-  assert.deepEqual(search.items[0].kinds, ['project', 'library']);
+  assert.equal(search.items[0].kind, 'library');
+  assert.deepEqual(search.items[0].kinds, ['library']);
 });
 
 test('all topics are active by default, panel can restrict them, and a member forwards from General to one primary destination', async () => {

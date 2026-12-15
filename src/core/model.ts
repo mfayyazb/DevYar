@@ -1,6 +1,14 @@
-export const kinds = ['repository', 'tool', 'library', 'website', 'skill', 'mcp', 'prompt', 'model',
-  'template', 'tutorial', 'news', 'idea', 'other', 'unknown', 'project', 'technical_tip', 'analysis', 'fact',
-  'humor', 'advertisement'] as const;
+export const kinds = ['tool', 'library', 'skill', 'model', 'prompt', 'tutorial', 'news', 'project', 'idea'] as const;
+export const kindLabels = {
+  tool: 'ابزار یا برنامه', library: 'کتابخانه یا بستهٔ کد', skill: 'افزونهٔ دستیار', model: 'مدل هوش مصنوعی',
+  prompt: 'پرامپت یا قالب آماده', tutorial: 'آموزش یا مرجع', news: 'خبر یا به‌روزرسانی',
+  project: 'دمو یا نمونه‌پروژه', idea: 'یادداشت یا ایده',
+} satisfies Record<Kind, string>;
+const legacyKindAliases = {
+  repository: 'project', website: 'tool', mcp: 'skill', template: 'prompt', technical_tip: 'tutorial',
+  analysis: 'idea', fact: 'idea', humor: 'idea', advertisement: 'tool', other: 'idea', unknown: 'idea',
+} as const satisfies Record<string, Kind>;
+export const kindInputs = [...kinds, ...Object.keys(legacyKindAliases)] as const;
 export const categories = {
   llm_coding: '💡 LLM & Coding (قدیمی)',
   '3d_simulation': '🧊 3D, Game & Simulation',
@@ -49,7 +57,8 @@ export type Processing = {
 export type ResourceMeta = {
   attachments?: Attachment[];
   secondary_categories?: Category[];
-  additional_kinds?: Kind[];
+  advertisement?: boolean;
+  kind_selected?: boolean;
   primary_topic_id?: number | null;
   secondary_topic_ids?: number[];
   subject_ids?: number[];
@@ -75,9 +84,12 @@ export function resourceCategories(draft: Pick<Draft, 'category' | 'metadata'>):
   return [...new Set(values.filter((value) => value !== 'other'))];
 }
 export const isKind = (value: unknown): value is Kind => kinds.includes(value as Kind);
-export const maxResourceKinds = 8;
-export function resourceKinds(draft: Pick<Draft, 'kind' | 'metadata'>): Kind[] {
-  return [...new Set([draft.kind, ...(draft.metadata.additional_kinds ?? [])])].filter(isKind);
+export function canonicalKind(value: unknown): Kind | undefined {
+  if (isKind(value)) return value;
+  if (typeof value === 'string' && Object.hasOwn(legacyKindAliases, value)) return legacyKindAliases[value as keyof typeof legacyKindAliases];
+}
+export function storedKindKeys(kind: Kind) {
+  return [kind, ...Object.keys(legacyKindAliases).filter((value) => canonicalKind(value) === kind)];
 }
 export const isLinkType = (value: unknown): value is Link['type'] => linkTypes.includes(value as Link['type']);
 export const isId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value !== 0;

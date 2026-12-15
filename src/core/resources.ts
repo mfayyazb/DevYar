@@ -1,12 +1,22 @@
-import { permitsAutoDestination, type Settings } from '../config.ts';
+import { analyze } from '../ai/provider.ts';
+import { permitsAutoDestination, type Env, type Settings } from '../config.ts';
 import type { Store } from '../db/store.ts';
-import { extract, normalize } from './extractor.ts';
-import { clipped, isCategory, isId, isKind, maxResourceKinds, resourceKinds, type Category, type Draft, type Publication, type Resource } from './model.ts';
+import { extract, isAdvertisement, normalize } from './extractor.ts';
+import { canonicalKind, clipped, isCategory, isId, type Category, type Draft, type Publication, type Resource } from './model.ts';
 import { fields, InputError, object, optionalString } from './validator.ts';
 import { editTaxonomy, inferTaxonomy, libraryTopic, taxonomy } from './taxonomy.ts';
 
 function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
-  const revised = fields(draft, data);
+  if (data.kinds !== undefined && (!Array.isArray(data.kinds) || data.kinds.length > 1 ||
+      (data.kinds.length === 1 && !canonicalKind(data.kinds[0])))) {
+    throw new InputError('برای هر منبع فقط یک نوع انتخاب کنید.');
+  }
+  const legacyKind = Array.isArray(data.kinds) ? data.kinds[0] : undefined;
+  const selectedKind = data.kind ?? legacyKind;
+  const kind = canonicalKind(selectedKind);
+  if ((data.kind !== undefined && !canonicalKind(data.kind)) ||
+      (legacyKind !== undefined && kind !== canonicalKind(legacyKind))) throw new InputError('نوع مطلب معتبر نیست.');
+  const revised = fields(draft, { ...data, kind });
   let category = revised.category;
   let secondary = draft.metadata.secondary_categories?.filter((item) => item !== category);
   if (data.categories !== undefined) {
@@ -19,25 +29,16 @@ function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
     category = main;
     secondary = others;
   }
-  let kind = revised.kind;
-  let additional = resourceKinds(draft).slice(1).filter((value) => value !== kind);
-  if (data.kinds !== undefined) {
-    if (!Array.isArray(data.kinds) || data.kinds.length > maxResourceKinds || !data.kinds.every(isKind)) {
-      throw new InputError(`حداکثر ${maxResourceKinds} نوع معتبر انتخاب کنید.`);
-    }
-    const [main = 'unknown', ...others] = [...new Set(data.kinds)];
-    if (data.kind !== undefined && data.kind !== main) throw new InputError('Primary kind must be first');
-    kind = main;
-    additional = others;
-  }
   const extras = data.extras === undefined ? draft.extras : object(data.extras);
   if (extras && JSON.stringify(extras).length > 6000) throw new InputError('حجم اطلاعات تکمیلی بیش از حد مجاز است.');
-  return { ...revised, category, kind, source_message_ids: draft.source_message_ids, extras,
+  return { ...revised, category, source_message_ids: draft.source_message_ids, extras,
     metadata: { ...draft.metadata, secondary_categories: secondary?.length ? secondary : undefined,
-      additional_kinds: additional.length ? additional : undefined } };
+      kind_selected: (Boolean(kind) || draft.metadata.kind_selected) || undefined,
+      advertisement: (draft.metadata.advertisement || selectedKind === 'advertisement' ||
+        legacyKind === 'advertisement' || isAdvertisement(draft.content)) || undefined } };
 }
 
-export async function submit(store: Store, data: Record<string, unknown>, key: string | null) {
+export async function submit(store: Store, data: Record<string, unknown>, key: string | null, env?: Env) {
   if (!key || !/^[\w.:-]{1,120}$/.test(key)) throw new InputError('Idempotency-Key is required');
   const content = data.content;
   if (typeof content !== 'string' || !normalize(content) || content.length > 48000 || content.includes('\u0000')) {
@@ -53,6 +54,10 @@ export async function submit(store: Store, data: Record<string, unknown>, key: s
     source: source as 'web' | 'api', source_ref: `${source}:${key}`, submitted_by: optionalString(data.submitted_by, 100, 'submitted_by'),
     visibility: data.visibility === 'shared' ? 'shared' as const : 'internal' as const,
   };
+  if (env?.AI_ENABLED === 'true' && !draft.metadata.kind_selected && !await store.source(input.source_ref)) {
+    const analyzed = await analyze(draft, env, input.visibility === 'internal', undefined, false, catalog);
+    draft.kind = analyzed.draft.kind;
+  }
   const result = await store.insert(draft, input);
   if (!result.inserted && result.resource.content !== content) throw new InputError('Idempotency-Key already used', 409);
   return result;
@@ -84,7 +89,7 @@ export function revisionMatches(resource: Resource, value: unknown) {
 export async function publicationTarget(draft: Draft, config: Settings, db: D1Database) {
   const source = draft.metadata.telegram;
   if (!source || source.protected || !config.publication ||
-      config.internal.has(source.topic_id) || (resourceKinds(draft).includes('advertisement') && !config.ads)) return undefined;
+      config.internal.has(source.topic_id) || (draft.metadata.advertisement && !config.ads)) return undefined;
   const primary = draft.metadata.primary_topic_id;
   const managed = primary == null ? null : await libraryTopic(db, primary);
   const legacy = primary === undefined ? config.destinations.get(draft.category) : undefined;
@@ -103,7 +108,7 @@ export async function publicationFor(resource: Resource, config: Settings, db: D
   if (resource.visibility === 'internal' || draft.metadata.telegram.protected || libraryOnly || !config.publication) {
     return { status: 'skipped' };
   }
-  if (resourceKinds(draft).includes('advertisement') && !config.ads) return { status: 'skipped', error: 'ads_disabled' };
+  if (draft.metadata.advertisement && !config.ads) return { status: 'skipped', error: 'ads_disabled' };
   if (automatic && draft.metadata.primary_topic_id === undefined && draft.category === 'other' && !config.publishOther) {
     return { status: 'skipped', error: 'uncategorized' };
   }

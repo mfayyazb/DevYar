@@ -1,7 +1,7 @@
 import { secretMatches, settings, type Env, type Settings } from '../config.ts';
 import { Store, readResource, resourceSelect, type ResourceRow } from '../db/store.ts';
-import { categories, clipped, isCategory, isKind, kinds, maxResourceKinds, now, positiveId, resourceCategories,
-  resourceKinds, type Draft, type Resource } from '../core/model.ts';
+import { categories, clipped, isCategory, kindLabels, kinds, now, positiveId, resourceCategories,
+  type Draft, type Resource } from '../core/model.ts';
 import { categoryTag, uniqueTags } from '../core/extractor.ts';
 import { buildContext, contextDraft } from '../core/context-builder.ts';
 import { edit, publicationFor, revisionMatches } from '../core/resources.ts';
@@ -111,9 +111,9 @@ function categoryKeyboard(resource: Resource, config: Settings): Keyboard {
 }
 
 function kindKeyboard(resource: Resource): Keyboard {
-  const selected = resourceKinds(shown(resource));
-  const buttons = kinds.filter((kind) => kind !== 'unknown').map((kind) =>
-    buttonFor(resource, `${selected.includes(kind) ? '✓' : '○'} ${kind}`, `k${kinds.indexOf(kind)}`));
+  const selected = shown(resource).kind;
+  const buttons = kinds.map((kind, index) =>
+    buttonFor(resource, `${kind === selected ? '✓' : '○'} ${kindLabels[kind]}`, `y${index}`));
   const rows = Array.from({ length: Math.ceil(buttons.length / 2) }, (_, index) => buttons.slice(index * 2, index * 2 + 2));
   return [...rows, [buttonFor(resource, 'بازگشت', 'v')]];
 }
@@ -426,31 +426,29 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
       tagEditor: query.from.id });
     return preview(store, config, resource, client, chat, topic, { editId, controls: kindKeyboard(resource) });
   }
-  if (/^[ckp]\d+$/.test(action)) {
+  if (/^k\d+$/.test(action)) {
+    await client.answer(query.id, 'فهرست نوع مطلب به‌روز شد.');
+    return preview(store, config, resource, client, chat, topic, { editId, controls: kindKeyboard(resource) });
+  }
+  if (/^y\d+$/.test(action)) {
+    const kind = kinds[Number(action.slice(1))];
+    if (!kind) return client.answer(query.id, 'نوع مطلب معتبر نیست.');
+    const next = await edit(store, resource, { kind });
+    await client.answer(query.id, next ? 'نوع مطلب ذخیره شد.' : 'بازبینی تغییر کرده است.');
+    if (next) await preview(store, config, next, client, chat, topic, { editId, controls: kindKeyboard(next) });
+    return;
+  }
+  if (/^[cp]\d+$/.test(action)) {
     const index = Number(action.slice(1));
     const category = Object.keys(categories)[index];
-    const kind = kinds[index];
     const selected = resourceCategories(shown(resource));
-    let change: Record<string, unknown>;
-    if (action[0] === 'k') {
-      if (!isKind(kind) || kind === 'unknown') return client.answer(query.id, 'گزینه نامعتبر است.');
-      const currentKinds = resourceKinds(shown(resource)).filter((item) => item !== 'unknown');
-      const chosen = currentKinds.includes(kind) ? currentKinds.filter((item) => item !== kind) : [...currentKinds, kind];
-      if (chosen.length > maxResourceKinds) return client.answer(query.id, `حداکثر ${maxResourceKinds} نوع انتخاب کنید.`);
-      change = { kinds: chosen };
-    } else {
-      if (!isCategory(category)) return client.answer(query.id, 'گزینه نامعتبر است.');
-      if (action[0] === 'p' && !selected.includes(category)) return client.answer(query.id, 'ابتدا دسته را انتخاب کنید.');
-      const remaining = selected.filter((item) => item !== category);
-      change = { categories: category === 'other' ? [] : action[0] === 'p' ? [category, ...remaining] :
-        selected.includes(category) ? remaining : [...selected, category] };
-    }
-    const next = await edit(store, resource, change);
+    if (!isCategory(category)) return client.answer(query.id, 'گزینه نامعتبر است.');
+    if (action[0] === 'p' && !selected.includes(category)) return client.answer(query.id, 'ابتدا دسته را انتخاب کنید.');
+    const remaining = selected.filter((item) => item !== category);
+    const next = await edit(store, resource, { categories: category === 'other' ? [] : action[0] === 'p' ? [category, ...remaining] :
+      selected.includes(category) ? remaining : [...selected, category] });
     await client.answer(query.id, next ? 'ذخیره شد.' : 'بازبینی تغییر کرده است.');
-    if (next) {
-      const controls = action[0] === 'k' ? kindKeyboard(next) : categoryKeyboard(next, config);
-      await preview(store, config, next, client, chat, topic, { editId, controls });
-    }
+    if (next) await preview(store, config, next, client, chat, topic, { editId, controls: categoryKeyboard(next, config) });
     return;
   }
   if (action !== 'a' && action !== 'b' && action !== 'r') return;

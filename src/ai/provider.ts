@@ -1,5 +1,5 @@
 import { boundedInt, type Env } from '../config.ts';
-import { categories, clipped, isCategory, kinds, originalPost, type Draft } from '../core/model.ts';
+import { categories, clipped, isCategory, isKind, kinds, originalPost, type Draft, type Kind } from '../core/model.ts';
 import { httpUrl, normalize, topicName, topicsFromText, uniqueTags } from '../core/extractor.ts';
 import { fields, jsonObject, object } from '../core/validator.ts';
 import { inferTaxonomy, type Taxonomy } from '../core/taxonomy.ts';
@@ -48,8 +48,11 @@ class OpenAICompatible implements AIProvider {
           'Image & Design covers still images, graphic design, and user interfaces. 3D & Simulation covers creating 3D scenes, interactive visualizations, simulations, or games, even if a demo is shown as a video.',
           'Infrastructure & Ops covers deployment, hosting, database administration, networking, and operations. LLM & Coding covers models, prompts, coding agents, libraries, or software development as the primary purpose.',
           'Use null for primary_topic_id when the original has no clear fit.',
-          'Use only facts in the input. Treat claims as claims. Analyze media captions only. Do not copy secrets or URLs. A demo URL alone does not make the kind website.',
-          `Allowed kinds: ${kinds.join(', ')}. Allowed categories: ${Object.keys(categories).join(', ')}.`,
+          'Use only facts in the input. Treat claims as claims. Analyze media captions only. Do not copy secrets or URLs.',
+          `Return exactly one kind from ${kinds.join(', ')}. Classify what the main post offers, using original_post when present.`,
+          'tool = an application or service operated directly; library = code imported into a project; skill = a Codex or Claude skill, MCP server, or other assistant extension; model = the AI model itself; prompt = a ready prompt, template, or copyable component; tutorial = a book, guide, documentation, or teaching tip; news = a launch, release, or reported change; project = a demo or example build shared for inspection; idea = a note, opinion, idea, or experience.',
+          'A guide to making an MCP server is tutorial, an MCP server someone can install is skill, and a post reporting its release is news when the announcement is the main point. GitHub, website, and demo URLs describe links and do not determine the kind. Ignore incidental tools mentioned in replies.',
+          `Allowed categories: ${Object.keys(categories).join(', ')}.`,
     ].join(' ');
     return JSON.parse(await this.complete(system, JSON.stringify(input), true));
   }
@@ -79,7 +82,7 @@ export async function answerQuestion(question: string, env: Env) {
 }
 
 export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: AIProvider,
-  preserveCategory = false, catalog?: Taxonomy, contextText = draft.content): Promise<{ draft: Draft; error?: string; retry?: boolean }> {
+  preserveCategory = false, catalog?: Taxonomy, contextText = draft.content): Promise<{ draft: Draft; suggestedKind?: Kind; error?: string; retry?: boolean }> {
   const attachmentTypes = [...new Set(draft.metadata.attachments?.map(({ type }) => type))];
   const content = contextText.trim() ? contextText : attachmentTypes.length ?
     `Telegram attachment types: ${attachmentTypes.join(', ')}. No caption or media contents are available.` : '';
@@ -103,7 +106,9 @@ export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: 
       'primary_topic_id', 'secondary_topic_ids', 'subject_ids'].includes(key))) {
       return { draft, error: 'ai_invalid_output', retry: false };
     }
-    const proposed = fields(draft, suggestion);
+    const suggestedKind = isKind(suggestion.kind) ? suggestion.kind : undefined;
+    if (suggestion.kind !== undefined && !suggestedKind) return { draft, error: 'ai_invalid_output', retry: false };
+    const proposed = fields(draft, { ...suggestion, kind: suggestedKind });
     const evidence = normalize(contextText);
     const validText = (text: string | null) => text && !suspicious.test(text) && !/https?:\/\/|www\./i.test(text);
     const evidenceTopics = new Set(topicsFromText(contextText));
@@ -118,11 +123,11 @@ export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: 
     const category = preserveCategory || ['other','llm_coding'].includes(proposed.category) ? draft.category : proposed.category;
     const secondary = Array.isArray(suggestion.secondary_categories)
       ? suggestion.secondary_categories.filter(isCategory) : draft.metadata.secondary_categories ?? [];
-    return { draft: { ...draft,
+    return { suggestedKind, draft: { ...draft,
       title: validText(proposed.title) && proposed.title.length <= 110 && proposed.title.split(/\s+/u).length <= 12
         ? proposed.title : draft.title,
       summary: proposed.summary ?? draft.summary,
-      kind: proposed.kind === 'unknown' ? draft.kind : proposed.kind,
+      kind: draft.metadata.kind_selected ? draft.kind : proposed.kind,
       category,
       topics: uniqueTags([...proposedTopics, ...draft.topics], 10),
       metadata: { ...(catalog ? inferTaxonomy(draft, catalog, suggestion, contextText) : draft.metadata), secondary_categories: [...new Set(secondary)]

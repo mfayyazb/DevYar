@@ -139,7 +139,7 @@ function list(data) {
     const definitions = catalog.taxonomy;
     const choices = [
       ['status','وضعیت',Object.entries(statusNames)], ['library_topic','تاپیک',definitions.topics.map(({ id, name }) => [id, name])],
-      ['subject','موضوع',definitions.subjects.map(({ id, name }) => [id, name])], ['kind','نوع محتوا',catalog.kinds.map((kind) => [kind, kind])],
+      ['subject','موضوع',definitions.subjects.map(({ id, name }) => [id, name])], ['kind','نوع مطلب',catalog.kinds.map((kind) => [kind, catalog.kindLabels[kind]])],
       ['publication','وضعیت انتشار',Object.entries(publicationNames)],
     ];
     const all = choices.map(([name, label, options]) => field(label, select(name, [['', 'همه'], ...options], state[name])));
@@ -154,7 +154,7 @@ function list(data) {
     void run(load);
   });
   const rows = resources ? data.items.map((row) => [
-    row.title, row.channel ? el('bdi', row.channel) : '—', [row.kind, ...JSON.parse(row.additional_kinds ?? '[]')].join('، '),
+    row.title, row.channel ? el('bdi', row.channel) : '—', catalog.kindLabels[row.kind] ?? row.kind,
     el('span', statusNames[row.status] ?? row.status, { class: 'label' }),
     publicationNames[row.publication] ?? '—', date(row.updated_at),
     make('div', [
@@ -253,25 +253,6 @@ function linkEditor(initial = []) {
   initial.forEach(add);
   return make('fieldset', [el('legend', 'لینک‌های منبع'), rows, button('افزودن لینک', () => add())]);
 }
-function kindEditor(work) {
-  const selected = new Set([work?.kind, ...(work?.metadata.additional_kinds ?? [])].filter((kind) => kind && kind !== 'unknown'));
-  const hidden = el('div', null, { hidden: '' });
-  const options = catalog.kinds.filter((kind) => kind !== 'unknown').map((kind) => {
-    const option = button(kind, () => {
-      if (selected.has(kind)) selected.delete(kind);
-      else if (selected.size < catalog.maxResourceKinds) selected.add(kind);
-      else throw new Error(`حداکثر ${catalog.maxResourceKinds} نوع انتخاب کنید.`);
-      option.setAttribute('aria-pressed', String(selected.has(kind)));
-      save();
-    }, 'kind-option');
-    option.setAttribute('aria-pressed', String(selected.has(kind)));
-    return option;
-  });
-  function save() { hidden.replaceChildren(...[...selected].map((kind) => input('kinds', kind, 'hidden'))); }
-  save();
-  return make('fieldset', [el('legend', 'نوع‌های مطلب'), make('div', options, { class: 'actions', dir: 'ltr' }), hidden]);
-}
-
 function resourceForm(row) {
   const editing = Boolean(row);
   const work = row?.pending_update ?? row;
@@ -300,17 +281,18 @@ function resourceForm(row) {
     secondary.parentElement?.toggleAttribute('hidden', !choices.length);
   }
   const subjects = checkboxes('subject_ids', definitions.subjects.filter(({ active }) => active), work?.metadata.subject_ids ?? []);
+  const kindOptions = [...(editing ? [] : [['', 'پیشنهاد خودکار']]), ...catalog.kinds.map((kind) => [kind, catalog.kindLabels[kind]])];
   const form = make('form', [
     field('عنوان', input('title', work?.title)),
     ...(textEditable ? [field('متن منبع', input('content', work?.content, 'textarea'))] : []),
     field('خلاصه', input('summary', work?.summary, 'textarea')),
+    field('نوع مطلب', select('kind', kindOptions, work?.kind ?? '')),
     field('تاپیک اصلی انتشار', first),
     make('fieldset', [el('legend', 'تاپیک‌های فرعی'), secondary]),
     make('fieldset', [el('legend', 'موضوعات'), make('div', subjects, { class: 'columns' })]),
     tagEditor(work?.topics), linkEditor(work?.links),
     make('details', [el('summary', 'اطلاعات تکمیلی'), field('ویژگی‌های منبع (JSON)',
       input('extras', JSON.stringify(work?.extras ?? {}, null, 2), 'textarea'))]),
-    make('details', [el('summary', 'نوع‌های مطلب'), kindEditor(work)]),
     ...(!editing ? [field('نمایش در کتابخانه', select('visibility', [['shared', 'اشتراکی'], ['internal', 'داخلی']]))] : []),
     el('button', editing ? 'ذخیرهٔ تغییرات' : 'ایجاد پیش‌نویس', { type: 'submit', class: 'primary' }),
   ]);
@@ -330,7 +312,7 @@ function resourceForm(row) {
       const subjectsChanged = !editing ? selectedSubjects.length > 0 : definitions.subjects.some(({ id, active }) =>
         active && oldSubjects.has(id) !== selectedSubjects.includes(id));
       const topics = tags(data.get('topics'));
-      const kinds = data.getAll('kinds');
+      const kind = data.get('kind');
       const links = [...form.querySelectorAll('[name="link-url"]')].map((address) => {
         const row = address.parentElement.parentElement;
         return { url: address.value.trim(), type: row.querySelector('[name="link-type"]').value,
@@ -339,7 +321,7 @@ function resourceForm(row) {
       let extras;
       try { extras = JSON.parse(data.get('extras')); } catch { throw new Error('اطلاعات تکمیلی باید JSON معتبر باشد.'); }
       const changes = { ...(data.get('title').trim() ? { title: data.get('title') } : {}),
-        summary: data.get('summary') || null, ...(editing || kinds.length ? { kinds } : {}),
+        summary: data.get('summary') || null, ...(kind && kind !== work?.kind ? { kind } : {}),
         ...routing, ...(activePrimary ? { secondary_topic_ids: secondaryIds } : {}),
         ...(subjectsChanged ? { subject_ids: selectedSubjects } : {}), ...(editing || topics.length ? { topics } : {}),
         ...(editing || links.length ? { links } : {}), ...(textEditable ? { content: data.get('content') } : {}), extras };

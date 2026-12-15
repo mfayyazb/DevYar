@@ -1,5 +1,5 @@
 import { clipped, resourceCategories, type Attachment, type Category, type ContextPart, type Draft, type Message, type Resource } from './model.ts';
-import { extract, linkIdentity } from './extractor.ts';
+import { extract, isAdvertisement, linkIdentity } from './extractor.ts';
 import type { Store } from '../db/store.ts';
 import type { Settings } from '../config.ts';
 
@@ -83,7 +83,9 @@ export function contextDraft(context: Context, commandId: number, config: Settin
   const mappedCategories = [...config.destinations].filter(([key, target]) => key !== 'other' &&
     target.enabled && target.topic === context.topic && context.topic > 1 && (target.chat ?? context.chat) === context.chat);
   const category = mappedCategories.length === 1 ? mappedCategories[0][0] : undefined;
-  const { secondaryCategories, ...fields } = extract(snapshot, combined, attachments, explicit, category);
+  const original = parts.get(context.root)?.text ?? '';
+  if (!original.trim() && !attachments.length) return null;
+  const { secondaryCategories, ...fields } = extract(snapshot, combined, attachments, explicit, category, original);
   const primary = explicit ?? base?.category ?? fields.category;
   const extraCategories = (base ? resourceCategories(base) : [fields.category, ...secondaryCategories])
     .filter((key) => key !== 'other' && key !== primary);
@@ -93,8 +95,6 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     if (newLinks.has(key) || newLinks.size < 40) newLinks.set(key, link);
   }
   const root = context.rows.find((row) => row.message_id === context.root);
-  const original = parts.get(context.root)?.text ?? '';
-  if (!original.trim() && !attachments.length) return null;
   const origin = root?.metadata.forward_origin as
     { type?: string; date?: number; chat?: { username?: string; title?: string } } | undefined;
   const handle = origin?.chat?.username;
@@ -106,12 +106,12 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     title: base?.title ?? fields.title,
     summary: base?.summary ?? fields.summary,
     category: primary,
-    kind: base?.kind && base.kind !== 'unknown' ? base.kind : fields.kind,
+    kind: base?.metadata.kind_selected ? base.kind : fields.kind,
     topics: [...new Set([...(base?.topics ?? []), ...fields.topics])].slice(0, 30),
     links: [...newLinks.values()],
     source_message_ids: ordered.map(({ part }) => part.id),
     metadata: { ...base?.metadata, attachments, secondary_categories: extraCategories.length ? extraCategories : undefined,
-      additional_kinds: base?.metadata.additional_kinds, telegram: {
+      advertisement: (base?.metadata.advertisement || isAdvertisement(original)) || undefined, telegram: {
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
       parts: ordered.map(({ part }) => ({ ...part, start: 0, end: part.id === context.root ? original.length : 0 })),
       original_only: true, published_at: origin?.date ?? root?.created_at ?? baseMeta?.published_at,

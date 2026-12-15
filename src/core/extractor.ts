@@ -143,34 +143,31 @@ const categoryTags: Record<string, Category> = {
 export const categoryTag = (text: string) => [...text.matchAll(/#([\p{L}\p{N}_\u200c-]+)/gu)]
   .map((match) => categoryTags[topicName(match[1])]).find(Boolean);
 
-function classifyKind(text: string, links: Link[], attachments: Attachment[]): Kind {
-  if (/^(?:ad|advertisement|تبلیغ|آگهی)\s*[:：]|#تبلیغات|کد تخفیف|sponsored by/iu.test(text)) return 'advertisement';
+export const isAdvertisement = (text: string) =>
+  /^(?:ad|advertisement|تبلیغ|آگهی)\s*[:：]|#تبلیغات|کد تخفیف|sponsored by/iu.test(normalize(text));
+
+function classifyKind(text: string, heading: string, links: Link[], attachments: Attachment[]): Kind {
+  if (/^(?:آموزش|راهنما|نکته|ترفند)(?:\s|[:：]|$)|\b(?:tutorial|guide|technical tip|how to)\b|ترجمه.{0,30}کتاب|کتاب آموزشی/iu.test(heading) ||
+      (links.length > 0 && links.every(({ type }) => type === 'documentation'))) return 'tutorial';
+  if (/\b(?:breaking news|announcement)\b|^(?:خبر|تازه ها)\s*[:：]|رونمایی کرد|قابلیت جدید.{0,45}اضافه شد/iu.test(heading)) return 'news';
+  if (/^(?:idea|analysis|fact|humor|ایده|تحلیل|دیدگاه|دانستنی|طنز|شوخی)\s*[:：؟]|\bwhat if we\b/iu.test(heading)) return 'idea';
   if (/\b(?:skill|skills add)\b|(?:^|\s)مهارت(?:$|\s)/i.test(text) ||
       links.some(({ url }) => /\/skill\.md(?:[?#]|$)/i.test(url)) ||
-      attachments.some((item) => /^skill\.md$/i.test(item.file_name ?? ''))) return 'skill';
-  if (/^(?:prompt|پرامپت)\b|^پرامپت\s*[:：]|\bprompt template\b/i.test(text)) return 'prompt';
-  if (/\bmcp(?: server)?\b/i.test(text)) return 'mcp';
-  if (/^(?:idea\b|ایده)\s*[:：]|\bwhat if we\b/i.test(text)) return 'idea';
+      attachments.some((item) => /^skill\.md$/i.test(item.file_name ?? '')) || /\bmcp(?: server)?\b/i.test(text)) return 'skill';
+  if (/^(?:prompt\b|پرامپت(?:\s|[:：]|$))|(?:مجموعه|کتابخونه|کتابخانه).{0,30}پرامپت|\b(?:prompt collection|prompt template|template)\b|قالب آماده|کامپوننت.{0,35}آماده/iu.test(text)) return 'prompt';
   if (/\b(?:built a|made a|prototype|my project)\b|(?:بازی|پروژه).{0,55}(?:ساختم|ساخته|ساختن)|ساختم|نمونه پیاده سازی/iu.test(text)) return 'project';
-  if (/^(?:نکته|ترفند|technical tip)\s*[:：]/iu.test(text)) return 'technical_tip';
-  if (/^(?:تحلیل|دیدگاه|analysis)\s*[:：]/iu.test(text)) return 'analysis';
-  if (/^(?:دانستنی|آیا می دانستید|fact)\s*[:：؟]|^آیا می دانستید/iu.test(text)) return 'fact';
-  if (/^(?:طنز|شوخی|humor)\s*[:：]/iu.test(text)) return 'humor';
   if (/\b(?:ai model|language model|neural model)\b|مدل(?: هوش مصنوعی| زبانی)|به اسم .*model/i.test(text) ||
       links.some(({ url }) => /^https?:\/\/huggingface\.co\/(?!spaces\/|datasets\/)[\w.-]+\/[\w.-]+/i.test(url))) return 'model';
   if (/\blibrary\b|کتابخانه/i.test(text) || links.some(({ type }) => type === 'package')) return 'library';
-  if (/\btemplate\b|قالب آماده/i.test(text)) return 'template';
-  if (/\b(?:tutorial|guide)\b|^آموزش/i.test(text)) return 'tutorial';
-  if (/\b(?:breaking news|announcement)\b|^(?:خبر|تازه ها)\s*[:：]|(?:جدیدا|به تازگی).*منتشر/i.test(text)) return 'news';
-  if (/\b(?:tool|utility)\b|ابزار/i.test(text)) return 'tool';
-  if (links.length && links.every(({ type }) => type === 'repository') &&
-      (httpUrl(text.trim()) || /\b(?:github repo|repository)\b|ریپوزیتوری|سورس کد/i.test(text))) return 'repository';
-  if (links.some(({ url }) => url === linkKey(text.trim())) || /^(?:وب سایت|وبسایت|website)\s*[:：]/iu.test(text)) return 'website';
-  return 'unknown';
+  if (/(?:جدیدا|به تازگی).*منتشر/iu.test(heading)) return 'news';
+  if (/\b(?:tool|utility)\b|ابزار|^(?:وب سایت|وبسایت|website)\s*[:：]/iu.test(text)) return 'tool';
+  if (links.some(({ type }) => type === 'demo' || type === 'repository')) return 'project';
+  if (links.some(({ url }) => url === linkKey(text.trim()))) return 'tool';
+  return 'idea';
 }
 
 export function extract(messages: Pick<Message, 'text' | 'metadata'>[], content: string, attachments: Attachment[],
-  explicit?: Category, topic?: Category): Fields & { secondaryCategories: Category[] } {
+  explicit?: Category, topic?: Category, original = content): Fields & { secondaryCategories: Category[] } {
   const links = extractLinks(messages);
   const first = messages[0]?.text.trim().split(/\r?\n/, 1)[0].replace(/^#+\s+/, '').trim();
   const input = normalize(content);
@@ -179,16 +176,17 @@ export function extract(messages: Pick<Message, 'text' | 'metadata'>[], content:
     .split(/\s+/u).slice(0, 12).join(' ');
   const title = named || (first && !httpUrl(first) ? clean : links[0]?.label || first) ||
     attachments[0]?.file_name || (attachments.length ? 'پیوست تلگرام' : 'منبع بدون عنوان');
-  const kind = classifyKind(input, links.map(({ link }) => link), attachments);
+  const kind = classifyKind(normalize(original), normalize(original.split(/\r?\n/, 1)[0]), links.map(({ link }) => link), attachments);
+  const mcp = /\bmcp\b/i.test(original);
   const inferred = categoryWords.filter(([, rule]) => rule.test(input)).map(([key]) => key);
   const tagged = categoryTag(content);
-  const primary = kind === 'mcp' ? 'coding_software' : kind === 'prompt' ? 'ai_llm' : inferred[0];
+  const primary = kind === 'skill' && mcp ? 'coding_software' : kind === 'prompt' ? 'ai_llm' : inferred[0];
   const category = explicit ?? topic ?? tagged ?? primary ?? 'other';
   const secondaryCategories = [...new Set([tagged, ...inferred])].filter(
     (key): key is Category => Boolean(key && key !== category),
   ).slice(0, 2);
   const topics = topicsFromText(content);
-  if (kind === 'mcp' && !topics.includes('mcp')) topics.unshift('mcp');
+  if (mcp && !topics.includes('mcp')) topics.unshift('mcp');
   return { title: clipped(title, 160), content, summary: null, category,
     secondaryCategories, kind, topics: topics.slice(0, 30), links: links.map(({ link }) => link) };
 }
