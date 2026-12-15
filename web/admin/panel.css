@@ -1,3 +1,10 @@
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/admin/fonts/vazirmatn.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   color-scheme: light;
   --page: #f3f5f3;
@@ -8,26 +15,28 @@
   --accent: #14583e;
   --tint: #e8f3ec;
   --danger: #992b2e;
-  font: 15px/1.65 Tahoma, Arial, sans-serif;
+  font: 15px/1.75 Vazirmatn, Tahoma, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--page); }
 button, input, select, textarea { font: inherit; }
 button, input, select, textarea, .card, dialog { border: 1px solid var(--line); border-radius: 9px; }
-button { cursor: pointer; background: var(--surface); color: var(--ink); padding: .55rem .85rem; }
+button { cursor: pointer; background: var(--surface); color: var(--ink); padding: .55rem .85rem; font-weight: 550; }
 button:hover { border-color: var(--accent); }
 button:disabled { opacity: .55; cursor: wait; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid #228961; outline-offset: 2px;
 }
 .primary { color: white; background: var(--accent); border-color: var(--accent); }
+.kind-option { border-radius: 999px; }
+.kind-option[aria-pressed="true"] { color: white; background: var(--accent); border-color: var(--accent); }
 .quiet { color: var(--muted); background: transparent; }
 .danger { color: var(--danger); }
-.brand { font: 700 1.15rem/1.2 Arial, sans-serif; letter-spacing: -.03em; color: var(--accent); }
+.brand { font-size: 1.3rem; font-weight: 800; line-height: 1.2; color: var(--accent); }
 h1, h2, p { margin: 0; }
-h1 { font-size: clamp(1.3rem, 3vw, 2rem); }
-h2 { font-size: 1.1rem; }
+h1 { font-size: clamp(1.3rem, 3vw, 2rem); font-weight: 800; line-height: 1.4; }
+h2 { font-size: 1.1rem; font-weight: 700; line-height: 1.5; }
 a { color: var(--accent); overflow-wrap: anywhere; }
 form, label { display: grid; gap: .45rem; }
 form { gap: .9rem; }
@@ -55,7 +64,7 @@ textarea { min-height: 5rem; resize: vertical; }
 .table-wrap { overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; text-align: start; }
 td, th { text-align: start; padding: .7rem .85rem; border-block-end: 1px solid var(--line); }
-th { color: var(--muted); background: #f6f8f6; white-space: nowrap; font-size: .88rem; }
+th { color: var(--muted); background: #f6f8f6; white-space: nowrap; font-size: .88rem; font-weight: 650; }
 tr:last-child td { border-block-end: 0; }
 td:first-child { overflow-wrap: anywhere; min-width: 10rem; }
 .label { display: inline-block; padding: .16rem .55rem; border-radius: 20px; background: var(--tint); font-size: .85rem; white-space: nowrap; }

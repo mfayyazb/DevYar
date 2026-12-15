@@ -77,6 +77,13 @@ export class Store {
     return result.meta.changes === 1 ? this.resource(resource.id) : null;
   }
 
+  async editApproved(resource: Resource, draft: Draft) {
+    const result = await this.db.prepare(`UPDATE resources SET ${reviewColumns}, pending_update = NULL,
+      revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ? AND status = 'approved'`)
+      .bind(...draftValues(draft), now(), resource.id, resource.revision).run();
+    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+  }
+
   async review(resource: Resource, reviewer: string, decision: 'approve' | 'reject', publication?: Publication) {
     if (resource.status !== 'pending' && !resource.pending_update) return null;
     const draft: Draft = resource.pending_update ?? resource;
@@ -109,6 +116,16 @@ export class Store {
         (coalesce(json_extract(messages.metadata,'$.snapshot'), 0) = 1 OR messages.updated_at < excluded.updated_at)`)
       .bind(message.chat_id, message.message_id, message.topic_id, message.reply_to_id, message.sender_id,
         message.sender_name, message.text, encode(message.metadata), message.created_at, message.updated_at);
+  }
+
+  topicStatement(chat: number, topic: number, time: number, name?: string) {
+    return this.db.prepare(`INSERT INTO telegram_topics(chat_id,topic_id,name,last_seen,name_updated_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(chat_id,topic_id) DO UPDATE SET last_seen=max(telegram_topics.last_seen,excluded.last_seen),
+        name=CASE WHEN excluded.name_updated_at>=coalesce(telegram_topics.name_updated_at,0) THEN excluded.name ELSE telegram_topics.name END,
+        name_updated_at=max(coalesce(telegram_topics.name_updated_at,0),coalesce(excluded.name_updated_at,0))
+      WHERE excluded.last_seen>=telegram_topics.last_seen+3600 OR
+        excluded.name_updated_at>=coalesce(telegram_topics.name_updated_at,0)`)
+      .bind(chat, topic, name ?? null, time, name ? time : null);
   }
 
   async message(chat: number, id: number) {

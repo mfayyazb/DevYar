@@ -80,8 +80,9 @@ export function contextDraft(context: Context, commandId: number, config: Settin
   const snapshot = ordered.map(({ part, text }) => ({
     text, metadata: accepted.find((message) => message.message_id === part.id)?.metadata ?? {},
   }));
-  const category = [...config.destinations].find(([key, target]) => key !== 'other' &&
-    target.enabled && target.topic === context.topic && (target.chat ?? context.chat) === context.chat)?.[0];
+  const mappedCategories = [...config.destinations].filter(([key, target]) => key !== 'other' &&
+    target.enabled && target.topic === context.topic && context.topic > 1 && (target.chat ?? context.chat) === context.chat);
+  const category = mappedCategories.length === 1 ? mappedCategories[0][0] : undefined;
   const { secondaryCategories, ...fields } = extract(snapshot, combined, attachments, explicit, category);
   const primary = explicit ?? base?.category ?? fields.category;
   const extraCategories = (base ? resourceCategories(base) : [fields.category, ...secondaryCategories])
@@ -96,7 +97,8 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     topics: [...new Set([...(base?.topics ?? []), ...fields.topics])].slice(0, 30),
     links: [...newLinks.values()],
     source_message_ids: ordered.map(({ part }) => part.id),
-    metadata: { attachments, secondary_categories: extraCategories.length ? extraCategories : undefined, telegram: {
+    metadata: { attachments, secondary_categories: extraCategories.length ? extraCategories : undefined,
+      additional_kinds: base?.metadata.additional_kinds, telegram: {
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
       parts: ordered.map(({ part }) => part), context_complete: complete, notice_command_id: commandId,
       album_ids: context.albumIds ?? baseMeta?.album_ids,

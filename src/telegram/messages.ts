@@ -10,7 +10,7 @@ export type TelegramMessage = {
   entities?: Entity[]; caption_entities?: Entity[]; reply_to_message?: TelegramMessage; date: number; edit_date?: number;
   forward_origin?: unknown; has_protected_content?: boolean; external_reply?: unknown;
   media_group_id?: string;
-  forum_topic_created?: unknown; forum_topic_edited?: unknown; forum_topic_closed?: unknown;
+  forum_topic_created?: { name?: unknown }; forum_topic_edited?: { name?: unknown }; forum_topic_closed?: unknown;
   forum_topic_reopened?: unknown; general_forum_topic_hidden?: unknown; general_forum_topic_unhidden?: unknown;
   document?: Media; photo?: Media[]; video?: Media; animation?: Media; voice?: Media; audio?: Media;
   video_note?: Media; sticker?: Media;
@@ -19,6 +19,10 @@ export type Callback = { id: string; from: User; data?: string; message?: Telegr
 
 export const topicOf = (message: TelegramMessage) =>
   positiveId(message.message_thread_id) ? message.message_thread_id : message.chat?.is_forum ? 1 : 0;
+export function topicNameOf(message: TelegramMessage) {
+  const name = message.forum_topic_edited?.name ?? message.forum_topic_created?.name;
+  return typeof name === 'string' && name.trim() ? clipped(name.trim(), 128) : undefined;
+}
 const system = (message: TelegramMessage) => Boolean(message.forum_topic_created || message.forum_topic_edited ||
   message.forum_topic_closed || message.forum_topic_reopened || message.general_forum_topic_hidden ||
   message.general_forum_topic_unhidden);

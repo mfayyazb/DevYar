@@ -1,7 +1,7 @@
 import type { Settings } from '../config.ts';
 import type { Store } from '../db/store.ts';
 import { extract, normalize } from './extractor.ts';
-import { isCategory, isId, type Category, type Draft, type Publication, type Resource } from './model.ts';
+import { clipped, isCategory, isId, isKind, maxResourceKinds, resourceKinds, type Category, type Draft, type Publication, type Resource } from './model.ts';
 import { fields, InputError, optionalString } from './validator.ts';
 
 function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
@@ -18,8 +18,20 @@ function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
     category = main;
     secondary = others;
   }
-  return { ...revised, category, source_message_ids: draft.source_message_ids,
-    metadata: { ...draft.metadata, secondary_categories: secondary?.length ? secondary : undefined } };
+  let kind = revised.kind;
+  let additional = resourceKinds(draft).slice(1).filter((value) => value !== kind);
+  if (data.kinds !== undefined) {
+    if (!Array.isArray(data.kinds) || data.kinds.length > maxResourceKinds || !data.kinds.every(isKind)) {
+      throw new InputError(`حداکثر ${maxResourceKinds} نوع معتبر انتخاب کنید.`);
+    }
+    const [main = 'unknown', ...others] = [...new Set(data.kinds)];
+    if (data.kind !== undefined && data.kind !== main) throw new InputError('Primary kind must be first');
+    kind = main;
+    additional = others;
+  }
+  return { ...revised, category, kind, source_message_ids: draft.source_message_ids,
+    metadata: { ...draft.metadata, secondary_categories: secondary?.length ? secondary : undefined,
+      additional_kinds: additional.length ? additional : undefined } };
 }
 
 export async function submit(store: Store, data: Record<string, unknown>, key: string | null) {
@@ -41,31 +53,31 @@ export async function submit(store: Store, data: Record<string, unknown>, key: s
   return result;
 }
 
-export async function edit(store: Store, resource: Resource, data: Record<string, unknown>) {
+export async function edit(store: Store, resource: Resource, data: Record<string, unknown>, applyApproved = false) {
   if ('visibility' in data || 'metadata' in data) throw new InputError('Provenance is fixed');
   const draft = resource.pending_update ?? resource;
-  if (!Object.hasOwn(data, 'content')) return store.stage(resource, updateFields(draft, data));
-  if (resource.source === 'telegram') throw new InputError('متن پیام اصلی تلگرام قابل تغییر نیست.');
-  const content = data.content;
-  if (typeof content !== 'string' || !normalize(content) || content.length > 48000 || content.includes('\u0000')) {
-    throw new InputError('متن منبع معتبر نیست.');
+  let edited = draft;
+  if (Object.hasOwn(data, 'content')) {
+    if (resource.source === 'telegram') throw new InputError('متن پیام اصلی تلگرام قابل تغییر نیست.');
+    const content = data.content;
+    if (typeof content !== 'string' || !normalize(content) || content.length > 48000 || content.includes('\u0000')) {
+      throw new InputError('متن منبع معتبر نیست.');
+    }
+    edited = { ...draft, content };
   }
-  return store.stage(resource, updateFields({ ...draft, content }, data));
+  const updated = updateFields(edited, data);
+  return applyApproved && resource.status === 'approved' ? store.editApproved(resource, updated) : store.stage(resource, updated);
 }
 
 export function revisionMatches(resource: Resource, value: unknown) {
   return isId(value) && value === resource.revision;
 }
 
-export function publicationTopic(draft: Draft, config: Settings) {
-  return publicationTarget(draft, config)?.topic;
-}
-
 export function publicationTarget(draft: Draft, config: Settings) {
   const source = draft.metadata.telegram;
   const destination = config.destinations.get(draft.category);
   if (!source || !destination?.enabled || source.protected || !config.publication ||
-      config.internal.has(source.topic_id) || (draft.kind === 'advertisement' && !config.ads)) return undefined;
+      config.internal.has(source.topic_id) || (resourceKinds(draft).includes('advertisement') && !config.ads)) return undefined;
   const chat = destination.chat ?? source.chat_id;
   if (config.chats.has(chat) && config.internal.has(destination.topic)) return undefined;
   return { chat, topic: destination.topic };
@@ -77,7 +89,7 @@ export function publicationFor(resource: Resource, config: Settings, libraryOnly
   if (resource.visibility === 'internal' || draft.metadata.telegram.protected || libraryOnly || !config.publication) {
     return { status: 'skipped' };
   }
-  if (draft.kind === 'advertisement' && !config.ads) return { status: 'skipped', error: 'ads_disabled' };
+  if (resourceKinds(draft).includes('advertisement') && !config.ads) return { status: 'skipped', error: 'ads_disabled' };
   if (automatic && draft.category === 'other' && !config.publishOther) {
     return { status: 'skipped', error: 'uncategorized' };
   }
@@ -86,7 +98,8 @@ export function publicationFor(resource: Resource, config: Settings, libraryOnly
     const destination = config.destinations.get(draft.category);
     if (automatic) return { status: 'skipped', error: !destination ? 'destination_missing' :
       destination.enabled ? 'destination_restricted' : 'destination_disabled' };
-    throw new InputError('تاپیک دستهٔ اصلی را تنظیم کنید یا فقط در کتابخانه ثبت کنید.');
+    const label = clipped(config.labels[draft.category], 70);
+    throw new InputError(`برای «${label}» مقصد فعال نیست. در پنل ← تنظیمات تاپیک‌ها مقصد را تعیین کنید.`);
   }
   return { status: 'queued', target_chat_id: target.chat, target_topic_id: target.topic };
 }

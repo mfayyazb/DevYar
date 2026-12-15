@@ -1,7 +1,7 @@
 import { boundedInt } from '../config.ts';
 import { readResource, type Store, type ResourceRow } from '../db/store.ts';
 import { normalize, searchAliases, topicName } from './extractor.ts';
-import { isCategory, isKind, resourceCategories, type Resource } from './model.ts';
+import { isCategory, isKind, resourceCategories, resourceKinds, type Resource } from './model.ts';
 import { InputError } from './validator.ts';
 
 const shared = "status = 'approved' AND visibility = 'shared'";
@@ -10,10 +10,13 @@ export const tagSql = (column: string) => `trim(lower(replace(replace(replace(re
 export const tagVariants = (value: string) => [...new Set(searchAliases(value).map((tag) => tag.replace(/[-_]/g, ' ')))];
 export const tagFilter = `EXISTS(SELECT 1 FROM json_each(resources.topics) item
   JOIN json_each(?) term ON ${tagSql('item.value')}=term.value)`;
+export const kindFilter = `? IN (SELECT resources.kind UNION ALL
+  SELECT value FROM json_each(resources.metadata, '$.additional_kinds'))`;
 export const isShared = (resource: Resource) => resource.status === 'approved' && resource.visibility === 'shared';
 export function sharedView(resource: Resource) {
   const { id, title, content, summary, category, kind, topics, links, source, created_at, updated_at } = resource;
-  return { id, title, content, summary, category, categories: resourceCategories(resource), kind, topics, links, source, created_at, updated_at,
+  return { id, title, content, summary, category, categories: resourceCategories(resource), kind, kinds: resourceKinds(resource),
+    topics, links, source, created_at, updated_at,
     attachments: resource.metadata.attachments?.map(({ type, file_name, mime_type, file_size }) =>
       ({ type, file_name, mime_type, file_size })) ?? [] };
 }
@@ -38,7 +41,7 @@ export async function search(store: Store, params: URLSearchParams) {
     if (categoryScope !== 'primary' && categoryScope !== 'related') args.push(category);
   }
   if (kind) {
-    where.push('kind = ?');
+    where.push(kindFilter);
     args.push(kind);
   }
   for (const [flag, type] of [['has_repository', 'repository'], ['has_website', 'website']]) {

@@ -2,11 +2,11 @@ import { response } from '../api/routes.ts';
 import { boundedInt, settings, type Env } from '../config.ts';
 import { analyze } from '../ai/provider.ts';
 import { extract, normalize } from '../core/extractor.ts';
-import { isCategory, isKind, kinds, linkTypes, now, positiveId } from '../core/model.ts';
+import { isCategory, isKind, kinds, linkTypes, maxResourceKinds, now, positiveId } from '../core/model.ts';
 import { changeUser, createInvite } from '../core/membership.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { categoryLabels, configView, runtimeEnv, savedSettings, saveSettings } from '../core/runtime-settings.ts';
-import { tagFilter, tagVariants } from '../core/search.ts';
+import { kindFilter, tagFilter, tagVariants } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
 import { type Store } from '../db/store.ts';
 import { TelegramClient, TelegramFailure } from '../telegram/client.ts';
@@ -35,7 +35,8 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (path === 'login' && method === 'POST') return sessionResponse(await beginSession(request, env));
   if (path === 'logout' && method === 'POST') return sessionResponse(clearSession());
   if (!await hasSession(request, env)) return response({ error: 'ابتدا وارد پنل شوید.' }, 401);
-  if (path === 'session' && method === 'GET') return response({ categories: categoryLabels(await runtimeEnv(env)), kinds, linkTypes });
+  if (path === 'session' && method === 'GET') return response({ categories: categoryLabels(await runtimeEnv(env)),
+    kinds, maxResourceKinds, linkTypes });
   if (path === 'users' && method === 'GET') {
     const config = settings(await runtimeEnv(env));
     const { results } = await env.DB.prepare(`SELECT telegram_id, name, username, role, active, updated_at
@@ -73,7 +74,12 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (path === 'settings') {
     if (method === 'GET') {
       const saved = await savedSettings(env);
-      return response({ values: configView({ ...env, ...saved.overrides }), revision: saved.revision, updated_at: saved.updated_at });
+      const active = { ...env, ...saved.overrides };
+      const groups = [...settings(active).chats];
+      const { results } = await env.DB.prepare(`SELECT chat_id,topic_id,name FROM telegram_topics
+        WHERE chat_id IN (SELECT value FROM json_each(?)) ORDER BY last_seen DESC,topic_id LIMIT 150`)
+        .bind(JSON.stringify(groups)).all<{ chat_id: number; topic_id: number; name: string | null }>();
+      return response({ values: configView(active), revision: saved.revision, updated_at: saved.updated_at, known_topics: results });
     }
     if (method === 'PUT') {
       const body = await jsonObject(request, 18000);
@@ -153,7 +159,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     for (const [param, sql, valid] of [
       ['category', 'category=?', isCategory],
       ['related', "EXISTS(SELECT 1 FROM json_each(resources.metadata,'$.secondary_categories') WHERE value=?)", isCategory],
-      ['kind', 'kind=?', isKind],
+      ['kind', kindFilter, isKind],
       ['publication', "json_extract(metadata,'$.telegram.publication.status')=?", (value: string) =>
         ['queued','sending','published','failed','uncertain','skipped'].includes(value)],
     ] as const) {
@@ -175,7 +181,8 @@ export async function panelApi(request: Request, env: Env, store: Store) {
       }
       conditions.push(sql); values.push(Math.floor(start / 1000) + delta);
     }
-    const page = await env.DB.prepare(`SELECT id, title, kind, category, topics, source, status, revision, created_at, updated_at,
+    const page = await env.DB.prepare(`SELECT id, title, kind, json_extract(metadata,'$.additional_kinds') AS additional_kinds,
+      category, topics, source, status, revision, created_at, updated_at,
       json_extract(metadata, '$.telegram.publication.status') AS publication
       FROM resources WHERE ${conditions.join(' AND ')}
       ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).bind(...values, limit + 1, offset).all();
@@ -222,7 +229,7 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     return response({ deleted: true });
   }
   if (method === 'PATCH') {
-    const next = await edit(store, resource, body);
+    const next = await edit(store, resource, body, true);
     return next ? response(next) : response({ error: 'منبع تغییر کرده است.' }, 409);
   }
   const active = await runtimeEnv(env);

@@ -8,8 +8,8 @@ import type { TelegramClient } from './client.ts';
 import { publish } from './publication.ts';
 import { alertOperator } from './alerts.ts';
 
-export function queuedDraft(draft: Draft, config: Settings, mode = config.approval): Draft {
-  return { ...draft, metadata: { ...draft.metadata, processing: { state: 'queued', mode, attempts: 0, next_at: now() } } };
+export function readyDraft(draft: Draft, mode: Settings['approval']): Draft {
+  return { ...draft, metadata: { ...draft.metadata, processing: { state: 'ready', mode, attempts: 1, next_at: 0 } } };
 }
 
 export async function finishCapture(store: Store, resource: Resource, env: Env, config: Settings, client?: TelegramClient) {
@@ -23,15 +23,16 @@ export async function finishCapture(store: Store, resource: Resource, env: Env, 
   if (!claimed) return null;
   const result = await analyze(claimed, env, claimed.visibility === 'internal',
     undefined, Boolean(claimed.metadata.telegram?.explicit_category));
-  const retry = result.error && result.retry && attempts < 3;
+  const error = result.error ?? (result.draft === claimed ? 'ai_unavailable' : undefined);
+  const retry = error && result.retry && attempts < 3;
   const processing: Processing = { ...working, mode: config.approval === 'manual' ? 'manual' : task.mode,
-    state: result.error ? retry ? 'retry' : 'failed' : 'ready',
-    error: result.error, next_at: retry ? now() + 60 * attempts : 0 };
+    state: error ? retry ? 'retry' : 'failed' : 'ready',
+    error, next_at: retry ? now() + 60 * attempts : 0 };
   const saved = await store.stage(claimed, { ...result.draft,
     metadata: { ...result.draft.metadata, processing } });
   if (!saved) return null;
-  if (result.error) {
-    if (client && !retry) await alertOperator(config, client, saved.id, result.error);
+  if (error) {
+    if (client && !retry) await alertOperator(config, client, saved.id, error);
     return saved;
   }
   return approveCapture(store, saved, processing, config, client);

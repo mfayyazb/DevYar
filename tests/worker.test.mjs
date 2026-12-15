@@ -14,7 +14,6 @@ import { TelegramClient } from '../src/telegram/client.ts';
 import { publish } from '../src/telegram/publication.ts';
 import { webhook } from '../src/telegram/webhook.ts';
 import { botRole } from '../src/core/membership.ts';
-import { finishCapture } from '../src/telegram/processing.ts';
 
 let platform, env, store, calls, failure, sequence, legacy;
 const chat = -1001234567890;
@@ -29,7 +28,8 @@ before(async () => {
   platform = await getPlatformProxy({ persist: false });
   env = { ...platform.env, ALLOWED_CHAT_IDS: String(chat), ADMIN_IDS: String(admin.id),
     TOPIC_MAPPING: json({ '3d_simulation': 20, llm_coding: 30 }), DISCUSSION_TOPIC_IDS: '1,10',
-    INTERNAL_TOPIC_IDS: '9', AI_ENABLED: 'false', APPROVAL_MODE: 'manual', PUBLISH_TAGS: 'false',
+    INTERNAL_TOPIC_IDS: '9', AI_ENABLED: 'true', AI_BASE_URL: 'https://ai.example/v1',
+    AI_API_KEY: 'test-key', AI_MODEL: 'test-model', APPROVAL_MODE: 'manual', PUBLISH_TAGS: 'false',
     TELEGRAM_BOT_TOKEN: '000000:test-placeholder', TELEGRAM_WEBHOOK_SECRET: 'test-secret',
     PANEL_USERNAME: 'devyar-admin', PANEL_PASSWORD: 'panel-test-password', PANEL_SESSION_KEY: 'test-key-not-for-production'.repeat(2),
     API_READ_TOKEN: 'test-read', API_WRITE_TOKEN: 'test-write', API_ADMIN_TOKEN: 'test-admin' };
@@ -47,18 +47,26 @@ before(async () => {
   ]);
   await migration('0003_expand_resource_taxonomy.sql');
   await migration('0004_telegram_membership.sql');
+  await migration('0005_telegram_topics.sql');
   legacy = { record: await store.resource('legacy'), settings: await env.DB.prepare('SELECT * FROM app_settings').first() };
 });
-beforeEach(async () => {
-  await env.DB.batch(['DELETE FROM messages', 'DELETE FROM resources', 'DELETE FROM bot_invites', 'DELETE FROM bot_users',
+beforeEach(async (context) => {
+  await env.DB.batch(['DELETE FROM messages', 'DELETE FROM telegram_topics', 'DELETE FROM resources', 'DELETE FROM bot_invites', 'DELETE FROM bot_users',
     "INSERT INTO bot_users(telegram_id,role,created_at,updated_at) VALUES(701,'contributor',1,1)",
     "UPDATE app_settings SET overrides = '{}', revision = 1, updated_at = NULL WHERE id = 1"].map((sql) => env.DB.prepare(sql)));
   calls = [];
   sequence = 900;
   failure = null;
+  env.AI_ALLOW_INTERNAL = undefined;
+  context.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(url).hostname, 'ai.example');
+    const body = JSON.parse(init.body);
+    return aiReply(body.response_format ? '{}' : 'پاسخ آزمایشی');
+  });
 });
 after(async () => { await platform?.dispose(); });
 
+const aiReply = (content) => Response.json({ choices: [{ message: { content } }] });
 function request(path, method = 'GET', token, data) {
   return new Request(address + path, { method, headers: {
     ...genericHeaders, ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -119,7 +127,7 @@ const privateWire = (id, from, text) => wire(id, undefined, text, { chat: { id: 
 
 test('D1 has the expected application tables and responds to health checks', async () => {
   const rows = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all();
-  assert.deepEqual(rows.results.map((row) => row.name), ['app_settings', 'bot_invites', 'bot_users', 'messages', 'resources']);
+  assert.deepEqual(rows.results.map((row) => row.name), ['app_settings', 'bot_invites', 'bot_users', 'messages', 'resources', 'telegram_topics']);
   assert.deepEqual(await (await callWorker('/health')).json(), { status: 'ok', database: 'd1' });
 });
 
@@ -160,7 +168,7 @@ test('captures nested replies and branches, excludes adjacent topics, and dedupl
   assert.doesNotMatch(pending.content, /مستقل|رشتهٔ دیگر|DevYar_bot/);
   assert.equal(calls.filter(({ method }) => method === 'sendMessage').length, 1);
   assert.equal((await callWorker(`/api/v1/resources/${pending.id}`, 'GET', env.API_READ_TOKEN)).status, 404);
-  await review(pending, 'a', member);
+  await review(pending, 'a', { id: 725, first_name: 'بدون مجوز' });
   assert.equal((await draftBy(101)).status, 'pending');
   await Promise.all([review(pending), review(pending)]);
   const published = await draftBy(101);
@@ -243,7 +251,7 @@ test('same-topic publication skips the forward and stale callbacks stay inactive
   assert.equal(calls.filter(({ method }) => method === 'forwardMessage').length, 0);
 });
 
-test('Telegram edits the same preview for multiple categories, a primary category, a kind, tags and approval', async () => {
+test('Telegram edits the same preview for multiple categories and kinds, a primary category, tags and approval', async () => {
   const root = wire(271, 10, 'این MCP در Excalidraw نقاشی می‌کند، با صدای مداد.');
   await message(root);
   await message(reply(272, root, '@DevYar_bot'));
@@ -263,7 +271,14 @@ test('Telegram edits the same preview for multiple categories, a primary categor
   await review(resource, 'k');
   await review(resource, 'k1');
   resource = await draftBy(271);
-  assert.equal(resource.kind, 'tool');
+  assert.equal(resource.kind, 'mcp');
+  assert.deepEqual(resource.metadata.additional_kinds, ['tool']);
+  await review(resource, 'k0');
+  resource = await draftBy(271);
+  assert.deepEqual(resource.metadata.additional_kinds, ['tool', 'repository']);
+  await review(resource, 'k1');
+  resource = await draftBy(271);
+  assert.deepEqual(resource.metadata.additional_kinds, ['repository']);
   await review(resource, 't');
   const edits = () => calls.filter(({ method }) => method === 'editMessageText');
   const original = wire(899, 10, edits().at(-1).args.text, {
@@ -286,6 +301,9 @@ test('expires temporary messages and keeps approved internal content out of the 
   const root = wire(301, 9, 'محتوای محرمانهٔ تیم');
   await message(root);
   await message(reply(302, root));
+  assert.equal(await draftBy(301), null);
+  env.AI_ALLOW_INTERNAL = 'true';
+  await message(reply(304, root));
   const pending = await draftBy(301);
   await review(pending, 'b');
   await store.expire(now() + 1);
@@ -296,7 +314,7 @@ test('expires temporary messages and keeps approved internal content out of the 
   assert.equal(item.metadata.telegram.publication.status, 'skipped');
   assert.equal((await callWorker(`/api/v1/resources/${item.id}`, 'GET', env.API_READ_TOKEN)).status, 404);
   assert.ok(!(await message(wire(303, 88, 'unlisted'))).bodyUsed);
-  assert.equal(await store.message(chat, 303), null);
+  assert.equal((await store.message(chat, 303)).topic_id, 88);
   assert.equal((await update({ message: root }, 'incorrect-secret')).status, 401);
 });
 
@@ -306,9 +324,9 @@ test('AI is optional, respects internal scope and falls back on timeout or inval
   const enabled = { ...env, AI_ENABLED: 'true' };
   let requests = 0;
   const mock = { suggest: async () => { requests++; return { title: 'React', summary: 'ساخت ابزار تیم', category: 'llm_coding', topics: ['React', 'imaginary'] }; } };
-  assert.equal(await enrich(draft, env, false, mock), draft);
+  assert.equal(await enrich(draft, { ...env, AI_ENABLED: 'false' }, false, mock), draft);
   assert.equal(await enrich(draft, enabled, true, mock), draft);
-  assert.equal(await enrich(draft, enabled, false), draft);
+  assert.equal(await enrich(draft, { ...enabled, AI_API_KEY: undefined }, false), draft);
   assert.equal(requests, 0);
   assert.equal((await enrich(draft, enabled, false, mock)).summary, 'ساخت ابزار تیم');
   assert.equal((await enrich(draft, enabled, false, mock)).content, content);
@@ -357,7 +375,7 @@ test('panel login protects CRUD, monitoring and settings, and a saved topic rout
   const cookie = header.split(';')[0];
   const before = await (await sessionRequest('settings', 'GET', undefined, cookie)).json();
   assert.equal(before.values.AI_API_KEY, undefined);
-  context.mock.method(globalThis, 'fetch', async () => Response.json({
+  context.mock.method(globalThis, 'fetch', async (url) => new URL(url).hostname === 'ai.example' ? aiReply('{}') : Response.json({
     ok: true, result: { url: address + '/telegram/webhook', pending_update_count: 2 },
   }));
   assert.equal((await (await panel('probe', 'POST', { service: 'telegram' }, cookie)).json()).matches, true);
@@ -388,6 +406,12 @@ test('panel login protects CRUD, monitoring and settings, and a saved topic rout
   assert.equal(post.args.text, undefined);
   const info = await (await sessionRequest(`resources/${resource.id}`, 'GET', undefined, cookie)).json();
   assert.equal(info.telegram_links.length, 1);
+  const updated = await (await sessionRequest(`resources/${resource.id}`, 'PATCH',
+    { revision: info.revision, title: 'عنوان اصلاح‌شده' }, cookie)).json();
+  assert.equal(updated.status, 'approved');
+  assert.equal(updated.pending_update, null);
+  assert.equal(updated.title, 'عنوان اصلاح‌شده');
+  assert.deepEqual(updated.metadata.telegram.publication, info.metadata.telegram.publication);
   const created = await sessionRequest('resources', 'POST', { content: 'Panel source', visibility: 'shared' }, cookie, address, 'panel-test');
   assert.equal(created.status, 201);
   const manual = await created.json();
@@ -456,8 +480,13 @@ test('one-use private invite grants capture, switches through the panel, and can
   assert.equal(JSON.stringify(invites).includes(invite.code), false);
   await message(reply(504, root, '@DevYar_bot', { from: contributor }));
   assert.equal((await draftBy(501)).status, 'pending');
-  await review(await draftBy(501), 'b', contributor);
+  await review(await draftBy(501), 'b', contributor.id === guest.id ? second : guest);
   assert.equal((await draftBy(501)).status, 'pending');
+  const manual = wire(507, 10, 'منبع دوم آزمایشی');
+  await message(manual);
+  await message(reply(508, manual, '@DevYar_bot', { from: contributor }));
+  await review(await draftBy(507), 'b', contributor);
+  assert.equal((await draftBy(507)).reviewed_by, String(contributor.id));
 
   const { revision } = await (await panel('settings', 'GET', undefined, cookie)).json();
   const destinationChat = -1001234567891;
@@ -496,7 +525,7 @@ test('one-use private invite grants capture, switches through the panel, and can
   assert.equal(await draftBy(521), null);
 });
 
-test('AI retry keeps the original durable and a valid Persian response approves without another mention', async (context) => {
+test('Telegram saves a resource only after a successful AI response', async (context) => {
   const previous = env.AI_API_KEY;
   env.AI_API_KEY = 'test-key';
   try {
@@ -506,7 +535,7 @@ test('AI retry keeps the original durable and a valid Persian response approves 
     const root = wire(601, 10, 'Excalidraw MCP ابزاری برای رسم دیاگرام معماری نرم‌افزار است. https://excalidraw.com');
     let recover = false;
     const provider = context.mock.method(globalThis, 'fetch', async (_url, init) => {
-      assert.equal((await draftBy(601)).content, root.text);
+      assert.equal(await draftBy(601), null);
       assert.match(JSON.parse(init.body).messages[0].content, /Persian/);
       if (!recover) return new Response('', { status: 503 });
       return Response.json({ choices: [{ message: { content: json({
@@ -517,20 +546,11 @@ test('AI retry keeps the original durable and a valid Persian response approves 
     });
     await message(root);
     await message(reply(602, root, '@DevYar_bot'));
-    let resource = await draftBy(601);
-    assert.equal(resource.status, 'pending');
-    assert.equal(resource.metadata.processing.state, 'retry');
-    assert.equal(resource.metadata.processing.error, 'ai_http_503');
-    await store.expire(now());
-    assert.equal((await draftBy(601)).content, root.text);
-    resource = await store.stage(resource, { ...resource, metadata: { ...resource.metadata,
-      processing: { ...resource.metadata.processing, next_at: now() - 1 },
-    } });
-    const { runtimeEnv } = await import('../src/core/runtime-settings.ts');
-    const active = await runtimeEnv(env);
+    assert.equal(await draftBy(601), null);
+    assert.equal(calls.at(-1).args.text, 'هوش مصنوعی متصل نیست.');
+    assert.deepEqual(await store.processingJobs(now(), 4), []);
     recover = true;
-    assert.deepEqual((await store.processingJobs(now(), 4)).map(({ id }) => id), [resource.id]);
-    await finishCapture(store, resource, active, settings(active), telegram());
+    await message(reply(603, root, '@DevYar_bot'));
     const approved = await draftBy(601);
     assert.equal(provider.mock.callCount(), 2);
     assert.equal(approved.status, 'approved');
@@ -545,13 +565,35 @@ test('AI retry keeps the original durable and a valid Persian response approves 
   } finally { env.AI_API_KEY = previous; }
 });
 
+test('standalone mentions answer in their own topic without saving a resource or the question text', async (context) => {
+  let available = true;
+  const provider = context.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const input = JSON.parse(init.body);
+    assert.equal(input.messages[1].content, 'جاوااسکریپت چیه؟');
+    assert.equal(input.response_format, undefined);
+    if (!available) return new Response('', { status: 503 });
+    return aiReply('جاوااسکریپت یک زبان برنامه‌نویسی است.');
+  });
+  const question = wire(614, 27, '@DevYar_bot جاوااسکریپت چیه؟');
+  await Promise.all([message(question), message(question)]);
+  assert.equal(provider.mock.callCount(), 1);
+  assert.equal(calls.at(-1).args.message_thread_id, 27);
+  assert.equal(calls.at(-1).args.reply_parameters.message_id, 614);
+  assert.match(calls.at(-1).args.text, /برنامه‌نویسی/);
+  assert.equal((await store.message(chat, 614)).text, '');
+  available = false;
+  await message({ ...question, message_id: 615 });
+  assert.equal(calls.at(-1).args.text, 'هوش مصنوعی متصل نیست.');
+  assert.equal(await env.DB.prepare('SELECT count(*) FROM resources').first('count(*)'), 0);
+});
+
 test('panel filters approved resources and merges tag aliases after confirming the count', async () => {
   const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
   const { id } = await (await submit({ content: 'نمونهٔ طراحی و برنامه‌نویسی', visibility: 'shared',
-    kind: 'project', categories: ['coding_software','image_design'], topics: ['Three.js', 'WebGPU'] }, 'tag-merge')).json();
+    kinds: ['project','library','library'], categories: ['coding_software','image_design'], topics: ['Three.js', 'WebGPU'] }, 'tag-merge')).json();
   await approve(id);
   const params = new URLSearchParams({ q: 'طراحی', category: 'coding_software', related: 'image_design',
-    status: 'approved', kind: 'project', tag: 'threejs', from: '2000-01-01' });
+    status: 'approved', kind: 'library', tag: 'threejs', from: '2000-01-01' });
   const list = await (await panel('resources?' + params, 'GET', undefined, cookie)).json();
   assert.deepEqual(list.items.map((row) => row.id), [id]);
   const merge = { from: 'threejs', to: 'WebGPU' };
@@ -559,9 +601,54 @@ test('panel filters approved resources and merges tag aliases after confirming t
   assert.equal((await panel('tags/merge', 'POST', { ...merge, apply: true, expected: 0 }, cookie)).status, 409);
   assert.equal((await panel('tags/merge', 'POST', { ...merge, apply: true, expected: 1 }, cookie)).status, 200);
   assert.deepEqual((await store.resource(id)).topics, ['WebGPU']);
-  const search = await (await callWorker('/api/v1/search?category=image_design&category_scope=related&topics=webgpu',
+  const search = await (await callWorker('/api/v1/search?category=image_design&category_scope=related&topics=webgpu&kind=library',
     'GET', env.API_READ_TOKEN)).json();
   assert.deepEqual(search.items.map((row) => row.id), [id]);
+  assert.equal(search.items[0].kind, 'project');
+  assert.deepEqual(search.items[0].kinds, ['project', 'library']);
+});
+
+test('all topics are active by default, panel can restrict them, and a member forwards from General to one primary destination', async () => {
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  await message(wire(635, 635, undefined, { forum_topic_created: { name: 'طراحی و تصویر' } }));
+  const sample = wire(637, 635, 'محتوای تاپیک تازه');
+  await message(sample);
+  await message(reply(638, sample, '@DevYar_bot'));
+  assert.equal((await draftBy(637)).status, 'pending');
+
+  const root = wire(641, 1, 'ابزار طراحی تصویر و MCP');
+  await message(root);
+  await message(reply(642, root, '@DevYar_bot #تصویر'));
+  const draft = await draftBy(641);
+  assert.equal(draft.category, 'image_design');
+  assert.deepEqual(draft.metadata.secondary_categories, ['coding_software']);
+  await review(draft, 'a', member);
+  assert.match(calls.at(-1).args.text, /Image & Design.*تنظیمات تاپیک‌ها/);
+  assert.equal((await draftBy(641)).status, 'pending');
+
+  const config = await (await panel('settings', 'GET', undefined, cookie)).json();
+  assert.ok(config.known_topics.some(({ topic_id, name }) => topic_id === 635 && name === 'طراحی و تصویر'));
+  assert.equal(config.values.TOPIC_SCOPE, 'all');
+  const result = await panel('settings', 'PUT', { revision: config.revision, values: { TOPIC_SCOPE: 'selected',
+    DISCUSSION_TOPIC_IDS: '1', TOPIC_MAPPING: json({ image_design: { thread_id: 635, chat_id: chat }, coding_software: 30 }),
+  } }, cookie);
+  assert.equal(result.status, 200);
+  const inactive = wire(643, 635, 'پیام تازه در تاپیک غیرفعال');
+  await message(inactive);
+  await message(reply(644, inactive, '@DevYar_bot'));
+  assert.equal(await store.message(chat, 643), null);
+  await message(wire(646, 646, undefined, { forum_topic_created: { name: 'خارج از محدودهٔ فعال' } }));
+  const settingsAfter = await (await panel('settings', 'GET', undefined, cookie)).json();
+  assert.ok(settingsAfter.known_topics.some(({ topic_id, name }) => topic_id === 646 && name === 'خارج از محدودهٔ فعال'));
+  await message(wire(645, 635, '/topic@DevYar_bot'));
+  assert.match(calls.at(-1).args.text, /شناسه تاپیک: 635/);
+  await review(draft, 'a', member);
+  const approved = await draftBy(641);
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.reviewed_by, String(member.id));
+  assert.equal(approved.metadata.telegram.publication.status, 'published');
+  assert.deepEqual(calls.filter(({ method }) => method === 'forwardMessage').map(({ args }) =>
+    [args.from_chat_id, args.message_id, args.message_thread_id]), [[chat, 641, 635]]);
 });
 
 test('official MCP client negotiates Streamable HTTP and cannot read unapproved resources', async () => {

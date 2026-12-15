@@ -4,7 +4,7 @@ import { InputError } from './validator.ts';
 
 type User = { id: number; username?: string; first_name?: string; last_name?: string };
 export type BotRole = 'owner' | 'admin' | 'contributor' | 'guest';
-export const manages = (role: BotRole) => role === 'owner' || role === 'admin';
+export const manages = (role: BotRole) => role !== 'guest';
 async function digest(code: string) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code)));
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');

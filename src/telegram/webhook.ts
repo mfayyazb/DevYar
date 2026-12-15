@@ -1,22 +1,24 @@
 import { secretMatches, settings, type Env, type Settings } from '../config.ts';
 import { Store, readResource, type ResourceRow } from '../db/store.ts';
-import { categories, clipped, isCategory, isKind, kinds, now, positiveId, resourceCategories, type Draft, type Resource } from '../core/model.ts';
+import { categories, clipped, isCategory, isKind, kinds, maxResourceKinds, now, positiveId, resourceCategories,
+  resourceKinds, type Draft, type Resource } from '../core/model.ts';
 import { categoryTag } from '../core/extractor.ts';
 import { buildContext, contextDraft } from '../core/context-builder.ts';
-import { edit, publicationFor, publicationTopic, revisionMatches } from '../core/resources.ts';
+import { edit, publicationFor, publicationTarget, revisionMatches } from '../core/resources.ts';
 import { search } from '../core/search.ts';
 import { runtimeEnv } from '../core/runtime-settings.ts';
-import { enrich } from '../ai/provider.ts';
+import { analyze, answerQuestion } from '../ai/provider.ts';
 import { InputError, jsonObject, object } from '../core/validator.ts';
 import { TelegramClient, type Keyboard } from './client.ts';
-import { cached, mentioned, textOf, topicOf, type Callback, type TelegramMessage } from './messages.ts';
+import { cached, mentioned, textOf, topicNameOf, topicOf, type Callback, type TelegramMessage } from './messages.ts';
 import { publish } from './publication.ts';
 import { sourceLinks, telegramLink } from './links.ts';
 import { awaitingInvite, botRole, identify, manages, redeemInvite } from '../core/membership.ts';
-import { finishCapture, queuedDraft } from './processing.ts';
+import { finishCapture, readyDraft } from './processing.ts';
 
 const ok = () => Response.json({ ok: true });
-const help = 'برای ثبت یک گفتگو روی یکی از پیام‌های آن ریپلای کنید و بات را منشن کنید.\n/search عبارت، /latest، /categories، /stats';
+const help = 'برای ثبت، روی پیام ریپلای کنید و بات را منشن کنید. برای پرسیدن سؤال، آن را همراه منشن در یک پیام جدا بفرستید.\n/search عبارت، /latest، /categories، /stats';
+const aiOffline = 'هوش مصنوعی متصل نیست.';
 const code = (resource: Resource, action: string) => `d:${resource.id}:${resource.revision.toString(36)}:${action}`;
 const shown = (resource: Resource) => resource.pending_update ?? resource;
 const reviewable = (resource: Resource) => resource.status === 'pending' || resource.pending_update !== null;
@@ -38,23 +40,26 @@ async function preview(config: Settings, resource: Resource, client: TelegramCli
   target: PreviewTarget = {}) {
   const draft = shown(resource);
   const selected = resourceCategories(draft);
-  const destination = resource.visibility === 'shared' && !draft.metadata.telegram?.protected ? publicationTopic(draft, config) : undefined;
-  const destinationUrl = destination ? telegramLink(config.destinations.get(draft.category)?.chat ?? chat, 0, destination) : null;
+  const destination = resource.visibility === 'shared' ? publicationTarget(draft, config) : undefined;
+  const destinationUrl = destination ? telegramLink(destination.chat, 0, destination.topic) : null;
+  const delivery = draft.metadata.telegram?.publication;
   const sources = sourceLinks(draft);
   const heading = resource.pending_update ? 'پیشنهاد به‌روزرسانی' : resource.status === 'pending' ? 'پیش‌نمایش DevYar' :
     resource.status === 'approved' ? '✅ در کتابخانه تأیید شد' : '⛔ رد شد';
   const text = [
     heading, `شناسه: ${resource.id} | بازبینی: ${resource.revision}`, target.hint,
-    clipped(draft.title, 90), `نوع: ${draft.kind}`,
+    clipped(draft.title, 90), `نوع: ${resourceKinds(draft).join('، ')}`,
     `دسته‌ها: ${selected.map((key) => `${key === draft.category && selected.length > 1 ? '★ ' : ''}${config.labels[key]}`).join('، ') || config.labels.other}`,
     draft.summary ? `خلاصه: ${clipped(draft.summary, 180)}` : '',
     `تگ‌ها: ${draft.topics.join('، ') || '—'}`,
-    destination ? `مقصد انتشار: ${destinationUrl ?? destination}` : '',
+    destination ? `مقصد انتشار: ${destinationUrl ?? destination.topic}` : '',
+    delivery?.status === 'published' ? 'پیام در تاپیک مقصد ثبت شد.' : '',
+    delivery?.status === 'failed' || delivery?.status === 'uncertain' ? `وضعیت ارسال: ${delivery.error ?? delivery.status}` : '',
     sources.length ? `پیام‌های اصلی (${draft.source_message_ids.length}):\n${sources.join('\n')}` : '',
     draft.metadata.telegram?.context_complete === false ? 'بخشی از گفتگو در دسترس نبود یا از حد مجاز عبور کرد.' : '',
     draft.metadata.processing?.error ? `پردازش: ${draft.metadata.processing.error}` : '',
-    !destination && reviewable(resource) && resource.visibility === 'shared' ?
-      'تاپیک مقصد تنظیم نشده. می‌توانید فقط در کتابخانه ثبت کنید.' : '',
+    !destination && reviewable(resource) && resource.visibility === 'shared' && config.publication ?
+      `برای «${config.labels[draft.category]}» مقصد فعال نیست. مسیر پنل: تنظیمات تاپیک‌ها.` : '',
     resource.visibility === 'internal' ? 'منبع داخلی است و فقط دسترسی مدیریتی دارد.' : '',
   ].filter(Boolean).join('\n');
   const controls = target.controls ?? (reviewable(resource) ? keyboard(resource) : []);
@@ -76,6 +81,14 @@ function categoryKeyboard(resource: Resource, config: Settings): Keyboard {
   return [...rows, [buttonFor(resource, 'بازگشت', 'v')]];
 }
 
+function kindKeyboard(resource: Resource): Keyboard {
+  const selected = resourceKinds(shown(resource));
+  const buttons = kinds.filter((kind) => kind !== 'unknown').map((kind) =>
+    buttonFor(resource, `${selected.includes(kind) ? '✓' : '○'} ${kind}`, `k${kinds.indexOf(kind)}`));
+  const rows = Array.from({ length: Math.ceil(buttons.length / 2) }, (_, index) => buttons.slice(index * 2, index * 2 + 2));
+  return [...rows, [buttonFor(resource, 'بازگشت', 'v')]];
+}
+
 function parent(message: TelegramMessage) {
   const reply = message.reply_to_message;
   return reply?.chat?.id === message.chat.id && positiveId(reply.message_id) && positiveId(reply.date) ? reply : null;
@@ -88,7 +101,7 @@ async function capture(store: Store, client: TelegramClient, env: Env, config: S
   const notify = async (text: string) => {
     if (await store.claimPreview(chat, message.message_id)) await client.send(chat, topic, text, message.message_id);
   };
-  if (!parentMessage) return notify('برای ثبت، روی پیام موردنظر ریپلای کنید و بات را منشن کنید.');
+  if (!parentMessage) return notify('روی پیام اصلی در همین تاپیک ریپلای کنید.');
   const id = parentMessage.message_id;
   const alias = await store.telegramResource(chat, id);
   if (alias) {
@@ -117,42 +130,51 @@ async function capture(store: Store, client: TelegramClient, env: Env, config: S
       return;
     }
     const visibility = config.internal.has(topic) || draft.metadata.telegram?.protected ? 'internal' : 'shared';
+    if (visibility === 'internal' && current?.visibility === 'shared') {
+      return notify('این گفتگو اکنون شامل محتوای داخلی یا حفاظت‌شده است. پیشنهاد ثبت نشد.');
+    }
+    if (draft.metadata.telegram?.protected ||
+        ((visibility === 'internal' || current?.visibility === 'internal') && env.AI_ALLOW_INTERNAL !== 'true')) {
+      return notify('ارسال این پیام به هوش مصنوعی مجاز نیست.');
+    }
+    const result = await analyze(draft, env, visibility === 'internal' || current?.visibility === 'internal', undefined,
+      Boolean(draft.metadata.telegram?.explicit_category));
+    if (result.error || result.draft === draft) return notify(aiOffline);
+    const processed = readyDraft(result.draft, current ? 'manual' : config.approval);
     let updated: Resource | null;
     if (!current) {
-      const { resource, inserted } = await store.insert(queuedDraft(draft, config), {
+      const { resource, inserted } = await store.insert(processed, {
         source: 'telegram', source_ref: ref, submitted_by: String(message.from?.id ?? ''), visibility,
       });
       if (!inserted) continue;
       updated = await finishCapture(store, resource, env, config, client) ?? resource;
     } else {
-      // Avoid exposing a new protected message in an already shared resource.
-      if (visibility === 'internal' && current.visibility === 'shared') return notify('این گفتگو اکنون شامل محتوای داخلی یا حفاظت‌شده است. پیشنهاد ثبت نشد.');
-      if (current.status === 'approved') {
-        const proposal = await enrich(draft, env, visibility === 'internal' || current.visibility === 'internal');
-        updated = await store.stage(current, proposal);
-      } else {
-        const queued = await store.stage(current, queuedDraft(draft, config, 'manual'));
-        if (!queued) continue;
-        updated = await finishCapture(store, queued, env, config, client) ?? queued;
-      }
+      updated = await store.stage(current, processed);
       if (!updated) continue;
     }
     if (updated.status === 'approved' && !updated.pending_update) return;
-    if (updated.metadata.processing?.mode === 'automatic' && config.approval === 'automatic') {
-      if (updated.metadata.processing?.state === 'failed') await notify('منبع ذخیره شد و نیازمند بررسی مدیر است.');
-      return;
-    }
+    if (updated.metadata.processing?.mode === 'automatic' && config.approval === 'automatic') return;
     if (await store.claimPreview(chat, message.message_id)) await preview(config, updated, client, chat, topic, { replyTo: message.message_id });
     return;
   }
   throw new Error('Concurrent capture could not settle');
 }
 
-function groupScope(message: TelegramMessage, config: Settings) {
-  if (!config.chats.has(message.chat?.id) || !['group', 'supergroup'].includes(message.chat.type)) return false;
+const allowedGroup = (message: TelegramMessage, config: Settings) =>
+  config.chats.has(message.chat?.id) && ['group', 'supergroup'].includes(message.chat.type);
+const groupScope = (message: TelegramMessage, config: Settings) =>
+  allowedGroup(message, config) && (config.topicScope === 'all' || config.allowedTopics.has(topicOf(message)));
+
+async function replyToQuestion(message: TelegramMessage, env: Env, config: Settings, client: TelegramClient) {
   const topic = topicOf(message);
-  return config.allowedTopics.has(topic) || [...config.destinations.values()].some((target) =>
-    target.enabled && target.chat === message.chat.id && target.topic === topic);
+  const mention = new RegExp(`@${config.username.replace(/[^a-z0-9_]/g, '')}(?![a-z0-9_])`, 'gi');
+  const question = textOf(message).replace(mention, '').trim();
+  const reply = (text: string) => client.send(message.chat.id, topic, text, message.message_id);
+  if (!question) return reply('برای پرسیدن سؤال، بعد از منشن سؤال را بنویسید. برای ثبت منبع، روی پیام اصلی ریپلای کنید.');
+  if (message.has_protected_content || (config.internal.has(topic) && env.AI_ALLOW_INTERNAL !== 'true')) {
+    return reply('ارسال این پیام به هوش مصنوعی مجاز نیست.');
+  }
+  await reply(await answerQuestion(question, env) ?? aiOffline);
 }
 
 async function command(store: Store, client: TelegramClient, config: Settings, message: TelegramMessage) {
@@ -179,6 +201,7 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
       return send(`منابع تأییدشدهٔ اشتراکی: ${row?.count ?? 0}`);
     }
     case 'settings':
+    case 'topic':
       if (!admin) return send('این دستور برای مدیر است.');
       return send(`شناسه گفتگو: ${chat}\nشناسه تاپیک: ${topic}\nنگهداری موقت: ${config.retention / 86400} روز`);
     case 'pending': {
@@ -246,7 +269,7 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
   const match = /^d:([a-f0-9-]{36}):([a-z0-9]{1,10}):([a-z][0-9]{0,2})$/.exec(query.data ?? '');
   if (!match || !query.message || !positiveId(query.message.message_id) || !groupScope(query.message, config)) return;
   if (!query.from || query.from.is_bot || !manages(await botRole(store.db, config, query.from.id))) {
-    return client.answer(query.id, 'فقط مدیر می‌تواند بازبینی کند.');
+    return client.answer(query.id, 'برای بازبینی ابتدا دسترسی ثبت منابع را فعال کنید.');
   }
   const chat = query.message.chat.id;
   const topic = topicOf(query.message);
@@ -273,18 +296,21 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
         'به همین پیش‌نمایش ریپلای کنید:\n/edit {"title":"عنوان","summary":"خلاصه"}';
       return preview(config, resource, client, chat, topic, { editId, controls: back, hint });
     }
-    const buttons = kinds.map((kind, index) => buttonFor(resource, kind, `k${index}`));
-    const rows = Array.from({ length: Math.ceil(buttons.length / 2) }, (_, index) => buttons.slice(index * 2, index * 2 + 2));
-    return preview(config, resource, client, chat, topic, { editId, controls: [...rows, ...back] });
+    return preview(config, resource, client, chat, topic, { editId, controls: kindKeyboard(resource),
+      hint: 'نوع‌ها را علامت بزنید. هر انتخاب همان‌جا ذخیره می‌شود.' });
   }
   if (/^[ckp]\d+$/.test(action)) {
     const index = Number(action.slice(1));
     const category = Object.keys(categories)[index];
     const kind = kinds[index];
     const selected = resourceCategories(shown(resource));
-    let change: Record<string, unknown> = { kind };
+    let change: Record<string, unknown>;
     if (action[0] === 'k') {
-      if (!isKind(kind)) return client.answer(query.id, 'گزینه نامعتبر است.');
+      if (!isKind(kind) || kind === 'unknown') return client.answer(query.id, 'گزینه نامعتبر است.');
+      const currentKinds = resourceKinds(shown(resource)).filter((item) => item !== 'unknown');
+      const chosen = currentKinds.includes(kind) ? currentKinds.filter((item) => item !== kind) : [...currentKinds, kind];
+      if (chosen.length > maxResourceKinds) return client.answer(query.id, `حداکثر ${maxResourceKinds} نوع انتخاب کنید.`);
+      change = { kinds: chosen };
     } else {
       if (!isCategory(category)) return client.answer(query.id, 'گزینه نامعتبر است.');
       if (action[0] === 'p' && !selected.includes(category)) return client.answer(query.id, 'ابتدا دسته را انتخاب کنید.');
@@ -295,7 +321,8 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
     const next = await edit(store, resource, change);
     await client.answer(query.id, next ? 'ذخیره شد.' : 'بازبینی تغییر کرده است.');
     if (next) {
-      const more = action[0] === 'k' ? {} : { controls: categoryKeyboard(next, config),
+      const more = action[0] === 'k' ? { controls: kindKeyboard(next), hint: 'نوع‌ها را علامت بزنید. هر انتخاب همان‌جا ذخیره می‌شود.' } :
+        { controls: categoryKeyboard(next, config),
         hint: 'چند دسته را می‌توانید انتخاب کنید. ★ دستهٔ اصلی انتشار است.' };
       await preview(config, next, client, chat, topic, { editId, ...more });
     }
@@ -308,7 +335,7 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
     const next = await store.review(resource, String(query.from.id), action === 'r' ? 'reject' : 'approve', publication);
     await client.answer(query.id, next ? (action === 'r' ? 'رد شد.' : 'در کتابخانه تأیید شد.') : 'بازبینی تغییر کرده است.');
     if (next?.metadata.telegram?.publication?.status === 'queued') await publish(store, next, client, config);
-    if (next) await preview(config, next, client, chat, topic, { editId });
+    if (next) await preview(config, await store.resource(next.id) ?? next, client, chat, topic, { editId });
   } catch (error) {
     if (!(error instanceof InputError)) throw error;
     await client.answer(query.id, error.message);
@@ -347,10 +374,22 @@ export async function webhook(request: Request, env: Env, store: Store, fetcher 
     } else if (role !== 'guest' && text.startsWith('/')) await command(store, client, config, message);
     return ok();
   }
-  if (!groupScope(message, config)) return ok();
+  if (!allowedGroup(message, config)) return ok();
+  const topic = topicOf(message);
+  const observeTopic = message.chat.is_forum && topic > 0
+    ? store.topicStatement(message.chat.id, topic, message.edit_date ?? message.date, topicNameOf(message)) : null;
+  if (!groupScope(message, config)) {
+    await observeTopic?.run();
+    if (update.message && !message.from?.is_bot &&
+        /^\/topic(?:@\w+)?\s*$/iu.test(textOf(message)) &&
+        manages(await botRole(store.db, config, message.from?.id))) await command(store, client, config, message);
+    return ok();
+  }
+  const standalone = !message.reply_to_message && mentioned(message, config);
   const saved = cached(message, config);
   const earlier = parent(message);
-  const operations = [store.messageStatement(saved)];
+  const operations = [store.messageStatement(standalone ? { ...saved, text: '', metadata: { command: true } } : saved)];
+  if (observeTopic) operations.push(observeTopic);
   if (earlier && !earlier.from?.is_bot && saved.reply_to_id && earlier.date >= now() - config.retention) {
     operations.unshift(store.messageStatement({ ...cached(earlier, config, true), topic_id: saved.topic_id }));
   }
@@ -359,7 +398,9 @@ export async function webhook(request: Request, env: Env, store: Store, fetcher 
   if ((await store.message(saved.chat_id, saved.message_id))?.metadata.preview_claimed) return ok();
   if (mentioned(message, config)) {
     const role = await botRole(store.db, config, message.from.id);
-    if (role !== 'guest' && config.captureEnabled) await capture(store, client, env, config, message);
+    if (role !== 'guest' && standalone) {
+      if (await store.claimPreview(saved.chat_id, saved.message_id)) await replyToQuestion(message, env, config, client);
+    } else if (role !== 'guest' && config.captureEnabled) await capture(store, client, env, config, message);
     else if (await store.claimPreview(saved.chat_id, saved.message_id)) {
       await client.send(saved.chat_id, saved.topic_id, role === 'guest' ?
         'برای فعال‌سازی دسترسی، در گفت‌وگوی خصوصی بات /start را بزنید.' : 'ثبت از تلگرام فعلاً غیرفعال است.', saved.message_id);

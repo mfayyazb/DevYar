@@ -8,7 +8,7 @@ const numeric = {
 } as const;
 export const configDefaults = {
   BOT_USERNAME: 'DevYar_bot', ALLOWED_CHAT_IDS: '', ADMIN_IDS: '', TOPIC_MAPPING: '{}',
-  DISCUSSION_TOPIC_IDS: '1', INTERNAL_TOPIC_IDS: '', MESSAGE_RETENTION_DAYS: '30',
+  TOPIC_SCOPE: 'all', DISCUSSION_TOPIC_IDS: '1', INTERNAL_TOPIC_IDS: '', MESSAGE_RETENTION_DAYS: '30',
   CONTEXT_MAX_MESSAGES: '40', CONTEXT_MAX_CHARS: '24000', AI_ENABLED: 'false',
   AI_BASE_URL: '', AI_MODEL: '', AI_TIMEOUT_MS: '2500', AI_MAX_INPUT_CHARS: '8000', AI_MAX_OUTPUT_TOKENS: '300',
   APPROVAL_MODE: 'manual', CAPTURE_ENABLED: 'true', PUBLISH_TELEGRAM: 'true', PUBLISH_TAGS: 'false',
@@ -65,6 +65,7 @@ export async function saveSettings(env: Env, raw: unknown, revision: unknown) {
     if (['AI_ENABLED','CAPTURE_ENABLED','PUBLISH_TELEGRAM','PUBLISH_TAGS','PUBLISH_SILENT','PUBLISH_ADS','PUBLISH_OTHER'].includes(name) &&
       !['true', 'false'].includes(value)) throw new InputError(`وضعیت ${name} معتبر نیست.`);
     if (name === 'APPROVAL_MODE' && !['manual','automatic'].includes(value)) throw new InputError('حالت تأیید معتبر نیست.');
+    if (name === 'TOPIC_SCOPE' && !['all','selected'].includes(value)) throw new InputError('محدودهٔ تاپیک‌ها معتبر نیست.');
     if (name === 'CAPTURE_NOTICE' && !['message','reaction','none'].includes(value)) throw new InputError('نوع اعلان معتبر نیست.');
     if (name === 'AI_LANGUAGE' && !['fa','en'].includes(value)) throw new InputError('زبان معتبر نیست.');
     if (name === 'SYSTEM_CHAT_ID' && value && !/^-[1-9]\d{0,14}$/.test(value)) throw new InputError('شناسهٔ گروه هشدار معتبر نیست.');
@@ -93,7 +94,7 @@ export async function saveSettings(env: Env, raw: unknown, revision: unknown) {
     overrides[key] = value;
   }
   const effective = { ...env, ...overrides };
-  try { settings(effective); } catch { throw new InputError('نگاشت تاپیک‌ها معتبر نیست یا با تاپیک‌های گفتگو و داخلی تداخل دارد.'); }
+  try { settings(effective); } catch { throw new InputError('مقصد انتشار نامعتبر است یا به تاپیک داخلی اشاره می‌کند.'); }
   const update = await env.DB.prepare(`UPDATE app_settings SET overrides = ?, revision = revision + 1,
     updated_at = ? WHERE id = 1 AND revision = ?`).bind(JSON.stringify(overrides), now(), revision).run();
   if (update.meta.changes !== 1) throw new InputError('تنظیمات تغییر کرده است. صفحه را تازه کنید.', 409);

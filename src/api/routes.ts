@@ -12,9 +12,10 @@ export const auth = (request: Request, token?: string) =>
 
 function exportCsv(items: Awaited<ReturnType<typeof search>>['items']) {
   const clean = (value: string) => `"${(/^[\s\u0000-\u0020]*[=+@-]|^[\t\r\n]/u.test(value) ? "'" + value : value).replaceAll('"', '""')}"`;
-  return ['id,title,content,summary,kind,category,topics,links,created_at,categories', ...items.map((item) =>
+  return ['id,title,content,summary,kind,category,topics,links,created_at,categories,kinds', ...items.map((item) =>
     [item.id, item.title, item.content, item.summary ?? '', item.kind, item.category, JSON.stringify(item.topics),
-      JSON.stringify(item.links), new Date(item.created_at * 1000).toISOString(), JSON.stringify(item.categories)].map(clean).join(','))].join('\r\n');
+      JSON.stringify(item.links), new Date(item.created_at * 1000).toISOString(), JSON.stringify(item.categories),
+      JSON.stringify(item.kinds)].map(clean).join(','))].join('\r\n');
 }
 
 export async function api(request: Request, env: Env, store: Store) {

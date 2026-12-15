@@ -6,7 +6,7 @@ export type Env = {
   PANEL_LOGIN_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> };
   PANEL_USERNAME?: string; PANEL_PASSWORD?: string; PANEL_SESSION_KEY?: string;
   BOT_USERNAME?: string; ALLOWED_CHAT_IDS?: string; ADMIN_IDS?: string;
-  TOPIC_MAPPING?: string; DISCUSSION_TOPIC_IDS?: string; INTERNAL_TOPIC_IDS?: string;
+  TOPIC_MAPPING?: string; TOPIC_SCOPE?: string; DISCUSSION_TOPIC_IDS?: string; INTERNAL_TOPIC_IDS?: string;
   MESSAGE_RETENTION_DAYS?: string; CONTEXT_MAX_MESSAGES?: string; CONTEXT_MAX_CHARS?: string;
   AI_ENABLED?: string; AI_BASE_URL?: string; AI_MODEL?: string; AI_API_KEY?: string;
   AI_TIMEOUT_MS?: string; AI_MAX_INPUT_CHARS?: string; AI_MAX_OUTPUT_TOKENS?: string;
@@ -28,7 +28,6 @@ export function boundedInt(value: string | null | undefined, fallback: number, m
 export function settings(env: Env) {
   const mapping = JSON.parse(env.TOPIC_MAPPING || '{}') as Record<string, unknown>;
   if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) throw new Error('Invalid TOPIC_MAPPING');
-  const topics = new Map<Category, number>();
   const destinations = new Map<Category, { chat?: number; topic: number; enabled: boolean }>();
   const internal = ids(env.INTERNAL_TOPIC_IDS);
   const discussion = ids(env.DISCUSSION_TOPIC_IDS);
@@ -40,17 +39,16 @@ export function settings(env: Env) {
     if (!isCategory(category) || !positiveId(id) ||
         (chat !== undefined && (!Number.isSafeInteger(chat) || chat >= 0)) ||
         (target?.enabled !== undefined && typeof target.enabled !== 'boolean') ||
-        (chat === undefined && (id === 1 || [...topics.values()].includes(id) || internal.has(id) || discussion.has(id)))) {
-      throw new Error('Invalid or overlapping TOPIC_MAPPING');
+        (chat === undefined && internal.has(id))) {
+      throw new Error('Invalid TOPIC_MAPPING');
     }
-    if (chat === undefined && category !== 'other') topics.set(category, id);
     destinations.set(category, { chat, topic: id, enabled: target?.enabled !== false });
   }
   return {
     username: (env.BOT_USERNAME || 'DevYar_bot').replace(/^@/, '').toLowerCase(),
-    chats: ids(env.ALLOWED_CHAT_IDS), admins: ids(env.ADMIN_IDS), topics, destinations, discussion, internal,
-    allowedTopics: new Set([...discussion, ...internal, ...topics.values(),
-      ...[...destinations.values()].filter((value) => value.chat === undefined).map((value) => value.topic)]),
+    chats: ids(env.ALLOWED_CHAT_IDS), admins: ids(env.ADMIN_IDS), destinations, internal,
+    topicScope: env.TOPIC_SCOPE === 'selected' ? 'selected' as const : 'all' as const,
+    allowedTopics: discussion,
     labels: { ...categories, ...JSON.parse(env.CATEGORY_LABELS || '{}') } as Record<Category, string>,
     retention: boundedInt(env.MESSAGE_RETENTION_DAYS, 30, 1, 180) * 86400,
     maxMessages: boundedInt(env.CONTEXT_MAX_MESSAGES, 40, 2, 80),
