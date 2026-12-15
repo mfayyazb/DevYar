@@ -58,7 +58,7 @@ beforeEach(async (context) => {
   await env.DB.batch(['DELETE FROM messages', 'DELETE FROM telegram_topics', 'DELETE FROM resources', 'DELETE FROM bot_invites',
     'DELETE FROM bot_users', 'DELETE FROM library_topics', 'DELETE FROM library_subjects WHERE id>20',
     "INSERT INTO bot_users(telegram_id,role,created_at,updated_at) VALUES(701,'contributor',1,1)",
-    "UPDATE app_settings SET overrides = '{}', revision = 1, updated_at = NULL WHERE id = 1"].map((sql) => env.DB.prepare(sql)));
+    "UPDATE app_settings SET overrides = '{}', revision = 1, updated_at = NULL, service_checks = '{}' WHERE id = 1"].map((sql) => env.DB.prepare(sql)));
   calls = [];
   sequence = 900;
   failure = null;
@@ -136,6 +136,45 @@ test('D1 has the expected application tables and responds to health checks', asy
   assert.deepEqual(rows.results.map((row) => row.name), ['app_settings', 'bot_invites', 'bot_users', 'library_subjects',
     'library_topics', 'messages', 'resources', 'telegram_topics']);
   assert.deepEqual(await (await callWorker('/health')).json(), { status: 'ok', database: 'd1' });
+});
+
+test('scheduled cleanup follows the panel interval and only removes old cached messages', async () => {
+  const secondPerDay = 86400;
+  const time = now();
+  const tick = (daysLater) => worker.scheduled({ scheduledTime: (time + daysLater * secondPerDay) * 1000 }, env);
+  const login = await panelLogin();
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const initial = await (await panel('settings', 'GET', undefined, cookie)).json();
+  assert.equal(initial.values.MESSAGE_CLEANUP_INTERVAL_DAYS, '7');
+  assert.equal(initial.values.MESSAGE_RETENTION_DAYS, '7');
+  const invalid = await panel('settings', 'PUT', {
+    revision: initial.revision, values: { MESSAGE_CLEANUP_INTERVAL_DAYS: '0' },
+  }, cookie);
+  assert.equal(invalid.status, 400);
+  const saved = await panel('settings', 'PUT', {
+    revision: initial.revision, values: { MESSAGE_CLEANUP_INTERVAL_DAYS: '3', MESSAGE_RETENTION_DAYS: '7' },
+  }, cookie);
+  assert.equal(saved.status, 200);
+
+  await env.DB.batch([[11, 8], [12, 6], [13, 1]].map(([id, age]) => env.DB.prepare(`INSERT INTO messages
+    (chat_id,message_id,text,created_at,updated_at) VALUES (?,?,'پیام موقت',?,?)`)
+    .bind(chat, id, time - age * secondPerDay, time)));
+  await env.DB.prepare(`INSERT INTO resources(id,title,content,status,source,source_ref,source_message_ids,created_at,updated_at)
+    VALUES ('retained','منبع تأییدشده','متن ثبت‌شده','approved','telegram','retained:11','[11]',?,?)`)
+    .bind(time - 8 * secondPerDay, time).run();
+
+  await tick(0);
+  assert.equal(await store.message(chat, 11), null);
+  assert.ok(await store.message(chat, 12));
+  await tick(2);
+  assert.ok(await store.message(chat, 12));
+  await tick(3);
+  assert.equal(await store.message(chat, 12), null);
+  assert.ok(await store.message(chat, 13));
+  assert.deepEqual((await store.resource('retained')).source_message_ids, [11]);
+  const status = await (await panel('status', 'GET', undefined, cookie)).json();
+  assert.equal(status.service_checks.message_cleanup_at, time + 3 * secondPerDay);
 });
 
 test('migration preserves an old combined category, tags, pending edit and topic settings', () => {
@@ -314,7 +353,7 @@ test('expires temporary messages and keeps approved internal content out of the 
   await message(reply(304, root));
   const pending = await draftBy(301);
   await review(pending, 'b');
-  await store.expire(now() + 1);
+  await worker.scheduled({ scheduledTime: (now() + settings(env).retention + 1) * 1000 }, env);
   assert.equal(await store.message(chat, 301), null);
   const item = await draftBy(301);
   assert.equal(item.content, root.text);

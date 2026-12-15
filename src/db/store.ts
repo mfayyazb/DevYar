@@ -189,9 +189,20 @@ export class Store {
     return results.map(readMessage);
   }
 
-  async expire(cutoff: number) {
-    await this.db.prepare(`DELETE FROM messages WHERE (chat_id,message_id) IN
-      (SELECT chat_id,message_id FROM messages WHERE created_at < ? ORDER BY created_at LIMIT 5000)`).bind(cutoff).run();
+  async expireMessages(time: number, retention: number, interval: number, revision: number) {
+    const expiredBefore = time - retention;
+    const cleanupDue = `id=1 AND revision=?
+      AND coalesce(json_extract(service_checks, '$.message_cleanup_at'), 0) <= ?`;
+    await this.db.batch([
+      this.db.prepare(`DELETE FROM messages WHERE (chat_id,message_id) IN (
+        SELECT chat_id,message_id FROM messages WHERE created_at < ?
+        AND EXISTS (SELECT 1 FROM app_settings WHERE ${cleanupDue}) ORDER BY created_at LIMIT 5000
+      )`).bind(expiredBefore, revision, time - interval),
+      // Check the next batch on the next cron tick until this cleanup has caught up.
+      this.db.prepare(`UPDATE app_settings SET service_checks=json_set(service_checks, '$.message_cleanup_at', ?)
+        WHERE ${cleanupDue} AND NOT EXISTS (SELECT 1 FROM messages WHERE created_at < ?)`)
+        .bind(time, revision, time - interval, expiredBefore),
+    ]);
   }
 
   async publication(resource: Resource, next: Publication) {

@@ -8,7 +8,7 @@ import { mcp } from './mcp/server.ts';
 import { TelegramClient, TelegramFailure } from './telegram/client.ts';
 import { publish } from './telegram/publication.ts';
 import { webhook } from './telegram/webhook.ts';
-import { runtimeEnv } from './core/runtime-settings.ts';
+import { runtimeEnv, savedSettings } from './core/runtime-settings.ts';
 import { finishCapture } from './telegram/processing.ts';
 
 export default {
@@ -48,12 +48,14 @@ export default {
       return response({ error: 'Service unavailable' }, 503);
     }
   },
-  async scheduled(_event: ScheduledController, env: Env) {
-    env = await runtimeEnv(env);
+  async scheduled(event: ScheduledController, env: Env) {
+    const saved = await savedSettings(env);
+    env = { ...env, ...saved.overrides };
     const config = settings(env);
     const store = new Store(env.DB);
     const time = now();
-    await store.expire(time - config.retention);
+    const cleanupTime = Math.floor(event.scheduledTime / 1000);
+    await store.expireMessages(cleanupTime, config.retention, config.cleanupInterval, saved.revision);
     const client = env.TELEGRAM_BOT_TOKEN ? new TelegramClient(env.TELEGRAM_BOT_TOKEN) : undefined;
     for (const job of await store.processingJobs(time, 4)) await finishCapture(store, job, env, config, client);
     if (!client) return;

@@ -372,7 +372,9 @@ const configGroups = [
     PUBLISH_TELEGRAM: 'انتشار تلگرام', PUBLISH_SILENT: 'انتشار بی‌صدا',
     PUBLISH_ADS: 'انتشار تبلیغات', PUBLISH_OTHER: 'انتشار خودکار دستهٔ سایر',
     SYSTEM_CHAT_ID: 'شناسهٔ گروه هشدار', SYSTEM_THREAD_ID: 'شناسهٔ تاپیک هشدار' }],
-  ['دیتابیس', { MESSAGE_RETENTION_DAYS: 'نگهداری پیام‌ها (روز)', CONTEXT_MAX_MESSAGES: 'سقف تعداد پیام‌های مرتبط', CONTEXT_MAX_CHARS: 'سقف حجم متن مرتبط' }],
+  ['دیتابیس', { MESSAGE_CLEANUP_INTERVAL_DAYS: 'هر چند روز پاک‌سازی شود',
+    MESSAGE_RETENTION_DAYS: 'حداقل سن پیام برای حذف (روز)',
+    CONTEXT_MAX_MESSAGES: 'سقف تعداد پیام‌های مرتبط', CONTEXT_MAX_CHARS: 'سقف حجم متن مرتبط' }],
   ['هوش مصنوعی', { AI_ENABLED: 'Gemini یا ارائه‌دهندهٔ سازگار', AI_BASE_URL: 'آدرس ارائه‌دهنده', AI_MODEL: 'مدل',
     AI_TIMEOUT_MS: 'مهلت پاسخ (میلی‌ثانیه)', AI_MAX_INPUT_CHARS: 'سقف متن ورودی', AI_MAX_OUTPUT_TOKENS: 'سقف توکن خروجی',
     AI_LANGUAGE: 'زبان عنوان و خلاصه' }],
@@ -459,10 +461,20 @@ function taxonomyManager(data) {
 function settingsForm(data, topicSettings) {
   const form = el('form');
   for (const [group, entries] of topicSettings ? [] : configGroups) {
-    const controls = Object.entries(entries).map(([key, label]) => field(label, configChoices[key]
-      ? select(key, configChoices[key], data.values[key])
-      : input(key, data.values[key])));
-    form.append(make('section', [el('h2', group), make('div', controls, { class: 'columns' })], { class: 'card stack' }));
+    const controls = Object.entries(entries).map(([key, label]) => {
+      if (configChoices[key]) return field(label, select(key, configChoices[key], data.values[key]));
+      if (key === 'MESSAGE_CLEANUP_INTERVAL_DAYS' || key === 'MESSAGE_RETENTION_DAYS') {
+        const days = input(key, data.values[key], 'number');
+        days.min = '1';
+        days.max = '180';
+        days.required = true;
+        return field(label, days);
+      }
+      return field(label, input(key, data.values[key]));
+    });
+    const section = make('section', [el('h2', group), make('div', controls, { class: 'columns' })], { class: 'card stack' });
+    if (group === 'دیتابیس') section.append(el('p', 'پاک‌سازی فقط حافظهٔ موقت پیام‌های تلگرام را دربر می‌گیرد. منابع ثبت‌شده در کتابخانه محفوظ می‌مانند.', { class: 'muted' }));
+    form.append(section);
   }
   const mapping = JSON.parse(data.values.TOPIC_MAPPING || '{}');
   const labels = JSON.parse(data.values.CATEGORY_LABELS || '{}');
@@ -604,8 +616,9 @@ function metrics(data) {
   const lastCheck = (probe) => probe ? `${probe.connected ? 'برقرار' : probe.error ?? 'ناموفق'} · ${date(probe.checked_at)}` : 'آزمون نشده';
   const monitor = make('div', [
     ['اتصال دیتابیس', data.database === 'ok' ? 'برقرار' : 'خطا'],
-    ['پیام‌های ذخیره‌شده', String(data.cache?.total ?? 0)],
+    ['پیام‌های موقت تلگرام', String(data.cache?.total ?? 0)],
     ['آخرین پیام', date(data.cache?.latest)],
+    ['آخرین پاک‌سازی پیام‌های موقت', date(data.service_checks?.message_cleanup_at)],
     ['پیش‌نویس‌ها', String(counts.pending ?? 0)],
     ['تأیید شده', String(counts.approved ?? 0)],
     ['رد شده', String(counts.rejected ?? 0)],

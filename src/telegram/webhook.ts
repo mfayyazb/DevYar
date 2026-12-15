@@ -216,7 +216,7 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
   }
   switch (name) {
     case 'start':
-    case 'help': return send(`${help}\nپیام‌های تاپیک‌های مجاز به مدت ${config.retention / 86400} روز در حافظهٔ موقت نگهداری می‌شوند.`);
+    case 'help': return send(`${help}\nحافظهٔ موقت هر ${config.cleanupInterval / 86400} روز پاک‌سازی می‌شود و پیام‌های قدیمی‌تر از ${config.retention / 86400} روز حذف می‌شوند.`);
     case 'categories': return send((await taxonomy(store.db)).subjects.filter(({ active }) => active).map(({ name }) => name).join('\n'));
     case 'search':
     case 'latest': {

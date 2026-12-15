@@ -7,7 +7,8 @@ export type Env = {
   PANEL_USERNAME?: string; PANEL_PASSWORD?: string; PANEL_SESSION_KEY?: string;
   BOT_USERNAME?: string; ALLOWED_CHAT_IDS?: string; ADMIN_IDS?: string;
   TOPIC_MAPPING?: string; TOPIC_SCOPE?: string; DISCUSSION_TOPIC_IDS?: string; INTERNAL_TOPIC_IDS?: string;
-  MESSAGE_RETENTION_DAYS?: string; CONTEXT_MAX_MESSAGES?: string; CONTEXT_MAX_CHARS?: string;
+  MESSAGE_RETENTION_DAYS?: string; MESSAGE_CLEANUP_INTERVAL_DAYS?: string;
+  CONTEXT_MAX_MESSAGES?: string; CONTEXT_MAX_CHARS?: string;
   AI_ENABLED?: string; AI_BASE_URL?: string; AI_MODEL?: string; AI_API_KEY?: string;
   AI_TIMEOUT_MS?: string; AI_MAX_INPUT_CHARS?: string; AI_MAX_OUTPUT_TOKENS?: string;
   AI_ALLOW_INTERNAL?: string;
@@ -57,7 +58,8 @@ export function settings(env: Env) {
     topicScope: env.TOPIC_SCOPE === 'selected' ? 'selected' as const : 'all' as const,
     allowedTopics: discussion,
     labels: { ...categories, ...JSON.parse(env.CATEGORY_LABELS || '{}') } as Record<Category, string>,
-    retention: boundedInt(env.MESSAGE_RETENTION_DAYS, 30, 1, 180) * 86400,
+    retention: boundedInt(env.MESSAGE_RETENTION_DAYS, 7, 1, 180) * 86400,
+    cleanupInterval: boundedInt(env.MESSAGE_CLEANUP_INTERVAL_DAYS, 7, 1, 180) * 86400,
     maxMessages: boundedInt(env.CONTEXT_MAX_MESSAGES, 40, 2, 80),
     maxChars: boundedInt(env.CONTEXT_MAX_CHARS, 24000, 256, 48000),
     approval: env.APPROVAL_MODE === 'automatic' ? 'automatic' as const : 'manual' as const,
