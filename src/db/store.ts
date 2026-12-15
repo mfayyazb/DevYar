@@ -1,40 +1,57 @@
-import { now, type Draft, type Message, type MessageMeta, type Publication, type Resource } from '../core/model.ts';
+import { now, type Draft, type Message, type MessageMeta, type Publication, type Resource, type ResourceOrigin } from '../core/model.ts';
 
 type JsonColumns = 'topics' | 'links' | 'source_message_ids' | 'metadata' | 'pending_update';
-export type ResourceRow = Omit<Resource, JsonColumns> & Record<JsonColumns, string | null>;
+export type ResourceRow = Omit<Resource, JsonColumns | 'extras'> & Record<JsonColumns, string | null> & { extras: string; resolved_links: string };
 type MessageRow = Omit<Message, 'metadata'> & { metadata: string };
 const encode = JSON.stringify;
 const parse = <T>(value: string | null, fallback: T): T => value === null ? fallback : JSON.parse(value);
 export const readMessage = (row: MessageRow): Message => ({ ...row, metadata: parse<MessageMeta>(row.metadata, {}) });
-export const readResource = (row: ResourceRow): Resource => ({
-  ...row, topics: parse(row.topics, []), links: parse(row.links, []), metadata: parse(row.metadata, {}),
+export const readResource = ({ resolved_links, ...row }: ResourceRow): Resource => ({
+  ...row, topics: parse(row.topics, []), links: parse(resolved_links, []),
+  extras: parse(row.extras, {}), metadata: parse(row.metadata, {}),
   source_message_ids: parse(row.source_message_ids, []), pending_update: parse(row.pending_update, null),
 });
 
-const contentColumns = 'title = ?, content = ?, summary = ?, kind = ?, category = ?, topics = ?, links = ?, source_message_ids = ?, metadata = ?, channel = coalesce(?, channel)';
+export const resourceColumns = `resources.*, (SELECT json_group_array(json_object('url', url, 'type', role,
+  'label', label, 'is_primary', json(CASE is_primary WHEN 1 THEN 'true' ELSE 'false' END)))
+  FROM (SELECT * FROM resource_links WHERE resource_id=resources.id ORDER BY id)) AS resolved_links`;
+export const resourceSelect = `SELECT ${resourceColumns} FROM resources`;
+export const resourceLinkSearch = `coalesce((SELECT group_concat(url || ' ' || coalesce(label,''), ' ')
+  FROM resource_links WHERE resource_id=resources.id),'')`;
+export const resourceChannelSearch = `coalesce((SELECT group_concat(channel, ' ')
+  FROM resource_origins WHERE resource_id=resources.id),'')`;
+const sharedMatch = `EXISTS (SELECT 1 FROM resource_links incoming JOIN resource_links matched ON matched.url_key=incoming.url_key
+  WHERE incoming.resource_id=draft.id AND matched.resource_id=target.id
+  AND incoming.role IN ('repository','website','demo','package','paper') AND matched.role IN ('repository','website','demo','package','paper'))`;
+const canAttach = `draft.status='pending' AND draft.pending_update IS NULL AND draft.visibility='shared'
+  AND target.status='approved' AND target.visibility='shared' AND target.id<>draft.id AND ${sharedMatch}`;
+
+const contentColumns = 'title = ?, content = ?, summary = ?, kind = ?, category = ?, topics = ?, links = ?, source_message_ids = ?, metadata = ?, channel = coalesce(?, channel), extras = ?';
 const reviewColumns = contentColumns.replace('metadata = ?', `metadata = json_patch(?, CASE
   WHEN json_extract(metadata, '$.telegram.publication') IS NULL THEN '{}'
   ELSE json_object('telegram', json_object('publication', json_extract(metadata, '$.telegram.publication'))) END)`);
 const draftValues = (draft: Draft) => [
   draft.title, draft.content, draft.summary, draft.kind, draft.category,
-  encode(draft.topics), encode(draft.links), encode(draft.source_message_ids), encode(draft.metadata), draft.channel ?? null,
+  encode(draft.topics), encode(draft.links), encode(draft.source_message_ids), encode(draft.metadata), draft.channel ?? null, encode(draft.extras ?? {}),
 ];
 
 export class Store {
   constructor(readonly db: D1Database) {}
 
   async resource(id: string) {
-    const row = await this.db.prepare('SELECT * FROM resources WHERE id = ?').bind(id).first<ResourceRow>();
+    const row = await this.db.prepare(`${resourceSelect} WHERE id = ?`).bind(id).first<ResourceRow>();
     return row && readResource(row);
   }
 
   async source(ref: string) {
-    const row = await this.db.prepare('SELECT * FROM resources WHERE source_ref = ?').bind(ref).first<ResourceRow>();
+    const row = await this.db.prepare(`${resourceSelect} WHERE id = (
+      SELECT resource_id FROM resource_origins WHERE external_ref = ?)
+    `).bind(ref).first<ResourceRow>();
     return row && readResource(row);
   }
 
   async telegramResource(chat: number, message: number) {
-    const row = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram'
+    const row = await this.db.prepare(`${resourceSelect} WHERE source = 'telegram'
       AND coalesce(json_extract(metadata, '$.telegram.publication.target_chat_id'), json_extract(metadata, '$.telegram.chat_id')) = ?
       AND (json_extract(metadata, '$.telegram.publication.message_id') = ?
         OR json_extract(metadata, '$.telegram.publication.info_message_id') = ?
@@ -44,7 +61,7 @@ export class Store {
   }
 
   async previousContext(chat: number, topic: number, ids: number[]) {
-    const row = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram'
+    const row = await this.db.prepare(`${resourceSelect} WHERE source = 'telegram'
       AND json_extract(metadata, '$.telegram.chat_id') = ? AND json_extract(metadata, '$.telegram.topic_id') = ?
       AND EXISTS (SELECT 1 FROM json_each(resources.source_message_ids) ids
         JOIN json_each(?) incoming ON incoming.value = ids.value)
@@ -56,13 +73,40 @@ export class Store {
     const id = crypto.randomUUID();
     const time = now();
     await this.db.prepare(`INSERT INTO resources
-      (id,title,content,summary,kind,category,topics,links,source_message_ids,metadata,channel,
+      (id,title,content,summary,kind,category,topics,links,source_message_ids,metadata,channel,extras,
        source,source_ref,submitted_by,visibility,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_ref) DO NOTHING`)
-      .bind(id, ...draftValues(draft), input.source, input.source_ref, input.submitted_by, input.visibility, time, time).run();
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM resource_origins WHERE external_ref=?)
+      ON CONFLICT(source_ref) DO NOTHING`)
+      .bind(id, ...draftValues(draft), input.source, input.source_ref, input.submitted_by, input.visibility, time, time,
+        input.source_ref).run();
     const resource = await this.source(input.source_ref);
     if (!resource) throw new Error('Resource was not saved');
     return { resource, inserted: resource.id === id };
+  }
+
+  async origins(id: string) {
+    const { results } = await this.db.prepare(`SELECT id,source,external_ref,message_url,channel,published_at,
+      captured_at,captured_by,attribution_hint FROM resource_origins WHERE resource_id=? ORDER BY id`).bind(id).all<ResourceOrigin>();
+    return results;
+  }
+
+  async originCandidates(id: string) {
+    const { results } = await this.db.prepare(`SELECT target.id,target.title FROM resources draft, resources target
+      WHERE draft.id=? AND ${canAttach} ORDER BY target.created_at,target.id LIMIT 3`)
+      .bind(id).all<{ id: string; title: string }>();
+    return results;
+  }
+
+  async attachOrigins(draft: Resource, target: string) {
+    const [moved, removed] = await this.db.batch([
+      this.db.prepare(`UPDATE resource_origins SET resource_id=? WHERE resource_id=? AND EXISTS (
+        SELECT 1 FROM resources draft, resources target WHERE draft.id=? AND target.id=? AND draft.revision=? AND ${canAttach}
+      )`).bind(target, draft.id, draft.id, target, draft.revision),
+      this.db.prepare(`DELETE FROM resources WHERE id=? AND revision=? AND EXISTS (
+        SELECT 1 FROM resource_origins WHERE external_ref=? AND resource_id=?
+      )`).bind(draft.id, draft.revision, draft.source_ref, target),
+    ]);
+    return moved.meta.changes > 0 && removed.meta.changes > 0;
   }
 
   async stage(resource: Resource, draft: Draft) {
@@ -74,14 +118,14 @@ export class Store {
          status = 'pending', reviewed_at = NULL, reviewed_by = NULL WHERE id = ? AND revision = ?`;
     const values = resource.status === 'approved' ? [encode(draft)] : draftValues(draft);
     const result = await this.db.prepare(query).bind(...values, time, resource.id, resource.revision).run();
-    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+    return result.meta.changes > 0 ? this.resource(resource.id) : null;
   }
 
   async editApproved(resource: Resource, draft: Draft) {
     const result = await this.db.prepare(`UPDATE resources SET ${reviewColumns}, pending_update = NULL,
       revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ? AND status = 'approved'`)
       .bind(...draftValues(draft), now(), resource.id, resource.revision).run();
-    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+    return result.meta.changes > 0 ? this.resource(resource.id) : null;
   }
 
   async review(resource: Resource, reviewer: string, decision: 'approve' | 'reject', publication?: Publication) {
@@ -101,7 +145,7 @@ export class Store {
     const result = await this.db.prepare(`UPDATE resources SET ${fields} ${reviewFields}
       status = ?, pending_update = NULL, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`)
       .bind(...values, ...(keep ? [] : [reviewer, time]), status, time, resource.id, resource.revision).run();
-    return result.meta.changes === 1 ? this.resource(resource.id) : null;
+    return result.meta.changes > 0 ? this.resource(resource.id) : null;
   }
 
   messageStatement(message: Message) {
@@ -134,9 +178,9 @@ export class Store {
     return row && readMessage(row);
   }
 
-  async rememberPreview(chat: number, topic: number, message: number, resource: Resource) {
+  async rememberPreview(chat: number, topic: number, message: number, resource: Resource, originTargets?: string[]) {
     const time = now();
-    const metadata: MessageMeta = { service: true, command: true, preview: { id: resource.id, revision: resource.revision } };
+    const metadata: MessageMeta = { service: true, command: true, preview: { id: resource.id, revision: resource.revision, originTargets } };
     await this.db.prepare(`INSERT INTO messages(chat_id,topic_id,message_id,metadata,created_at,updated_at)
       VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id,message_id) DO UPDATE SET metadata=excluded.metadata
       WHERE json_extract(messages.metadata,'$.preview.revision') IS NULL OR
@@ -170,7 +214,7 @@ export class Store {
   }
 
   async processingJobs(time: number, limit: number) {
-    const { results } = await this.db.prepare(`SELECT * FROM resources WHERE status='pending'
+    const { results } = await this.db.prepare(`${resourceSelect} WHERE status='pending'
       AND (json_extract(metadata,'$.processing.state') IN ('queued','retry','processing')
         OR (json_extract(metadata,'$.processing.state')='ready' AND json_extract(metadata,'$.processing.mode')='automatic'))
       AND json_extract(metadata,'$.processing.next_at')<=? ORDER BY updated_at LIMIT ?`)
@@ -216,7 +260,7 @@ export class Store {
   }
 
   async publicationJobs(cutoff: number, limit: number) {
-    const { results } = await this.db.prepare(`SELECT * FROM resources WHERE source = 'telegram' AND status = 'approved'
+    const { results } = await this.db.prepare(`${resourceSelect} WHERE source = 'telegram' AND status = 'approved'
       AND visibility = 'shared' AND ((json_extract(metadata, '$.telegram.publication.status') = 'queued'
         AND coalesce(json_extract(metadata, '$.telegram.publication.next_at'),0)<=unixepoch())
       OR (json_extract(metadata, '$.telegram.publication.status') = 'sending'

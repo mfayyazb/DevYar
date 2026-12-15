@@ -234,13 +234,20 @@ function tagEditor(initial = []) {
 
 function linkEditor(initial = []) {
   const rows = el('div', null, { class: 'stack' });
+  const names = { website: 'سایت', repository: 'سورس کد', documentation: 'مستندات', demo: 'دمو', download: 'دانلود',
+    package: 'بسته', video: 'ویدئو', paper: 'مقالهٔ پژوهشی', other: 'سایر' };
   function add(value = { url: '', type: 'website' }) {
     const address = input('link-url', value.url);
     address.dir = 'ltr'; address.placeholder = 'https://…'; address.setAttribute('aria-label', 'نشانی لینک');
-    const kind = select('link-type', catalog.linkTypes.map((key) => [key, key]), value.type);
+    const kind = select('link-type', catalog.linkTypes.map((key) => [key, names[key] ?? key]), value.type);
     kind.setAttribute('aria-label', 'نوع لینک');
-    const row = make('div', [address, kind], { class: 'link-row' });
-    row.append(button('حذف', () => row.remove()));
+    const label = input('link-label', value.label);
+    label.placeholder = 'برچسب اختیاری';
+    label.setAttribute('aria-label', 'برچسب لینک');
+    const primary = input('link-primary', value.url, 'radio');
+    primary.checked = Boolean(value.is_primary);
+    const row = make('div', [make('div', [address, kind, button('حذف', () => row.remove())], { class: 'link-row' }),
+      make('div', [label, make('label', [primary, el('span', 'لینک اصلی')], { class: 'check' })], { class: 'actions' })], { class: 'stack' });
     rows.append(row);
   }
   initial.forEach(add);
@@ -295,6 +302,8 @@ function resourceForm(row) {
     make('fieldset', [el('legend', 'تاپیک‌های فرعی'), children]),
     make('fieldset', [el('legend', 'موضوعات'), make('div', subjects, { class: 'columns' })]),
     tagEditor(work?.topics), linkEditor(work?.links),
+    make('details', [el('summary', 'اطلاعات تکمیلی'), field('ویژگی‌های منبع (JSON)',
+      input('extras', JSON.stringify(work?.extras ?? {}, null, 2), 'textarea'))]),
     make('details', [el('summary', 'نوع‌های مطلب'), kindEditor(work)]),
     ...(!editing ? [field('نمایش در کتابخانه', select('visibility', [['shared', 'اشتراکی'], ['internal', 'داخلی']]))] : []),
     el('button', editing ? 'ذخیرهٔ تغییرات' : 'ایجاد پیش‌نویس', { type: 'submit', class: 'primary' }),
@@ -316,13 +325,18 @@ function resourceForm(row) {
         active && oldSubjects.has(id) !== selectedSubjects.includes(id));
       const topics = tags(data.get('topics'));
       const kinds = data.getAll('kinds');
-      const linkTypes = data.getAll('link-type');
-      const links = data.getAll('link-url').map((url, index) => ({ url: url.trim(), type: linkTypes[index] })).filter(({ url }) => url);
+      const links = [...form.querySelectorAll('[name="link-url"]')].map((address) => {
+        const row = address.parentElement.parentElement;
+        return { url: address.value.trim(), type: row.querySelector('[name="link-type"]').value,
+          label: row.querySelector('[name="link-label"]').value.trim(), is_primary: row.querySelector('[name="link-primary"]').checked };
+      }).filter(({ url }) => url);
+      let extras;
+      try { extras = JSON.parse(data.get('extras')); } catch { throw new Error('اطلاعات تکمیلی باید JSON معتبر باشد.'); }
       const changes = { ...(data.get('title').trim() ? { title: data.get('title') } : {}),
         summary: data.get('summary') || null, ...(editing || kinds.length ? { kinds } : {}),
         ...routing, ...(activePrimary ? { secondary_topic_ids: children } : {}),
         ...(subjectsChanged ? { subject_ids: selectedSubjects } : {}), ...(editing || topics.length ? { topics } : {}),
-        ...(editing || links.length ? { links } : {}), ...(textEditable ? { content: data.get('content') } : {}) };
+        ...(editing || links.length ? { links } : {}), ...(textEditable ? { content: data.get('content') } : {}), extras };
       const updated = editing ? await api(`resources/${row.id}`, 'PATCH', { ...changes, revision: row.revision }) :
         await api('resources', 'POST', { ...changes, visibility: data.get('visibility') },
           { 'idempotency-key': draftKey });
@@ -338,8 +352,22 @@ function resourceForm(row) {
     for (const error of [work.metadata.processing?.error, row.metadata.telegram?.publication?.error].filter(Boolean)) {
       details.append(el('p', error, { class: 'notice error', dir: 'ltr' }));
     }
-    details.append(make('details', [el('summary', 'متن اصلی'), el('p', work.content || 'پیوست', { class: 'body-text' })]));
-    for (const link of row.telegram_links ?? []) details.append(el('a', 'پیام در تلگرام', { href: link, target: '_blank', rel: 'noopener noreferrer' }));
+    details.append(make('details', [el('summary', 'متن اصلی'), el('p', (row.original_content ?? work.content) || 'پیوست', { class: 'body-text' })]));
+    if (row.origins?.length) details.append(make('details', [el('summary', `منشأها (${row.origins.length})`),
+      ...row.origins.map((origin) => make('p', [el('bdi', [origin.channel ?? origin.attribution_hint ??
+        ({ telegram: 'تلگرام', web: 'پنل وب', api: 'API' })[origin.source], date(origin.published_at ?? origin.captured_at)].join(' · ')),
+      ...(origin.message_url ? [document.createTextNode(' · '), el('a', 'پیام در تلگرام', {
+        href: origin.message_url, target: '_blank', rel: 'noopener noreferrer',
+      })] : [])])),
+    ]));
+    if (row.origin_candidates?.length) details.append(make('fieldset', [el('legend', 'منبع‌های دارای لینک مشترک'),
+      el('p', 'با انتخاب یک منبع، منشأ این پیش‌نویس به آن وصل می‌شود.'), ...row.origin_candidates.map(({ id, title }) =>
+        button(`ثبت منشأ برای ${title}`, async () => {
+          const result = await api(`resources/${row.id}/attach-origin`, 'POST', { revision: row.revision, target_id: id });
+          await load(); resourceForm(await api(`resources/${result.id}`));
+          notice('منشأ ثبت شد.', false, $('#dialog-notice'));
+        })),
+    ]));
   }
   details.append(form);
   if (editing) {

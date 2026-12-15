@@ -1,5 +1,5 @@
 import { isCategory, isKind, isLinkType, type Fields, type Link } from './model.ts';
-import { httpUrl, linkKey, uniqueTags } from './extractor.ts';
+import { httpUrl, linkIdentity, linkKey, uniqueTags } from './extractor.ts';
 
 export class InputError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -55,10 +55,14 @@ export function fields(base: Fields, data: Record<string, unknown>): Fields {
       const link = object(value);
       const url = typeof link.url === 'string' && httpUrl(link.url);
       if (!url || !isLinkType(link.type)) throw new InputError('Invalid link');
-      const key = linkKey(url.href)!;
-      if (!entries.has(key)) entries.set(key, { url: key, type: link.type });
+      const key = linkIdentity(url.href)!;
+      const label = optionalString(link.label, 120, 'link label');
+      if (link.is_primary !== undefined && typeof link.is_primary !== 'boolean') throw new InputError('Invalid primary link');
+      if (!entries.has(key)) entries.set(key, { url: linkKey(url.href)!, type: link.type,
+        ...(label ? { label } : {}), ...(link.is_primary === undefined ? {} : { is_primary: link.is_primary }) });
     }
     links = [...entries.values()];
+    if (links.filter(({ is_primary }) => is_primary).length > 1) throw new InputError('فقط یک لینک اصلی انتخاب کنید.');
   }
   return { title, content: base.content, summary, kind, category, topics, links };
 }

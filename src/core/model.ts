@@ -17,14 +17,17 @@ export const linkTypes = ['repository', 'website', 'documentation', 'demo', 'dow
   'package', 'video', 'paper', 'other'] as const;
 export type Kind = typeof kinds[number];
 export type Category = keyof typeof categories;
-export type Link = { url: string; type: typeof linkTypes[number] };
+export type Link = { url: string; type: typeof linkTypes[number]; label?: string | null; is_primary?: boolean };
+export type ResourceOrigin = { id: number; source: 'telegram' | 'web' | 'api'; external_ref: string;
+  message_url: string | null; channel: string | null; published_at: number | null; captured_at: number;
+  captured_by: string | null; attribution_hint: string | null };
 export type Fields = { title: string; content: string; summary: string | null; kind: Kind; category: Category; topics: string[]; links: Link[] };
 export type Attachment = { type: string; file_id: string; file_unique_id?: string; file_name?: string; mime_type?: string; file_size?: number; message_id?: number };
 export type Entity = { type: string; offset: number; length: number; url?: string };
 export type MessageMeta = {
   entities?: Entity[]; attachments?: Attachment[]; forward_origin?: unknown;
   protected?: boolean; snapshot?: boolean; service?: boolean; command?: boolean; preview_claimed?: boolean; media_group?: string;
-  preview?: { id: string; revision: number };
+  preview?: { id: string; revision: number; originTargets?: string[] };
 };
 export type Message = {
   chat_id: number; message_id: number; topic_id: number; reply_to_id: number | null;
@@ -53,9 +56,11 @@ export type ResourceMeta = {
   processing?: Processing;
   telegram?: { chat_id: number; root_id: number; topic_id: number; context_complete: boolean;
     parts: ContextPart[]; protected?: boolean; notice_command_id?: number; publication?: Publication; album_ids?: number[];
-    explicit_category?: boolean };
+    explicit_category?: boolean; original_only?: true; context_digest?: string;
+    published_at?: number; attribution_hint?: string };
 };
-export type Draft = Fields & { metadata: ResourceMeta; source_message_ids: number[]; channel?: string | null };
+export type Draft = Fields & { metadata: ResourceMeta; source_message_ids: number[]; channel?: string | null;
+  extras?: Record<string, unknown> };
 export type Resource = Draft & {
   id: string; source: 'telegram' | 'web' | 'api'; source_ref: string;
   submitted_by: string | null; status: 'pending' | 'approved' | 'rejected';
@@ -80,6 +85,7 @@ export const positiveId = (value: unknown): value is number => isId(value) && va
 export const clipped = (value: string, size: number) => value.slice(0, size).replace(/[\uD800-\uDBFF]$/u, '');
 export function originalPost(draft: Draft) {
   const origin = draft.metadata.telegram;
+  if (origin?.original_only) return draft.content;
   const root = origin?.parts?.find(({ id }) => id === origin.root_id);
   return root ? draft.content.slice(root.start, root.end).trim() : draft.content;
 }

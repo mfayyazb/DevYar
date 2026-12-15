@@ -1,7 +1,7 @@
 import { boundedInt } from '../config.ts';
-import { readResource, type Store, type ResourceRow } from '../db/store.ts';
+import { readResource, resourceChannelSearch, resourceColumns, resourceLinkSearch, type Store, type ResourceRow } from '../db/store.ts';
 import { normalize, searchAliases, topicName } from './extractor.ts';
-import { isCategory, isKind, positiveId, resourceCategories, resourceKinds, type Resource } from './model.ts';
+import { isCategory, isKind, originalPost, positiveId, resourceCategories, resourceKinds, type Resource } from './model.ts';
 import { InputError } from './validator.ts';
 
 const shared = "status = 'approved' AND visibility = 'shared'";
@@ -29,10 +29,10 @@ export function searchTaxonomy(params: URLSearchParams, conditions: string[], va
 }
 export const isShared = (resource: Resource) => resource.status === 'approved' && resource.visibility === 'shared';
 export function sharedView(resource: Resource) {
-  const { id, title, content, summary, category, kind, topics, links, source, channel, created_at, updated_at, metadata } = resource;
-  return { id, title, content, summary, category, categories: resourceCategories(resource), kind, kinds: resourceKinds(resource),
+  const { id, title, summary, category, kind, topics, links, source, channel, created_at, updated_at, metadata, extras } = resource;
+  return { id, title, content: originalPost(resource), summary, category, categories: resourceCategories(resource), kind, kinds: resourceKinds(resource),
     topics, links, source, channel, created_at, updated_at, primary_topic_id: metadata.primary_topic_id ?? null,
-    secondary_topic_ids: metadata.secondary_topic_ids ?? [], subject_ids: metadata.subject_ids ?? [],
+    secondary_topic_ids: metadata.secondary_topic_ids ?? [], subject_ids: metadata.subject_ids ?? [], extras: extras ?? {},
     attachments: resource.metadata.attachments?.map(({ type, file_name, mime_type, file_size }) =>
       ({ type, file_name, mime_type, file_size })) ?? [] };
 }
@@ -66,7 +66,7 @@ export async function search(store: Store, params: URLSearchParams) {
     if (value === null) continue;
     if (value !== 'true' && value !== 'false') throw new InputError(`Invalid ${flag}`);
     where.push(`${value === 'false' ? 'NOT ' : ''}EXISTS
-      (SELECT 1 FROM json_each(resources.links) WHERE json_extract(value, '$.type') = ?)`);
+      (SELECT 1 FROM resource_links WHERE resource_id=resources.id AND role=?)`);
     args.push(type);
   }
   for (const [name, operator] of [['from', '>='], ['to', '<']]) {
@@ -86,7 +86,8 @@ export async function search(store: Store, params: URLSearchParams) {
 
   const cleaned = (column: string) => `lower(replace(replace(replace(replace(replace(replace(
     ${column}, 'ي', 'ی'), 'ى', 'ی'), 'ك', 'ک'), char(8204), ' '), char(8205), ' '), char(10), ' '))`;
-  const blob = cleaned("title || ' ' || content || ' ' || coalesce(summary, '') || ' ' || topics || ' ' || links || ' ' || coalesce(channel, '')");
+  const blob = cleaned(`title || ' ' || content || ' ' || coalesce(summary, '') || ' ' || topics || ' ' ||
+    extras || ' ' || ${resourceLinkSearch} || ' ' || ${resourceChannelSearch}`);
   let score = '0 AS score';
   const rankArgs: string[] = [];
   if (tokens.length) {
@@ -101,7 +102,7 @@ export async function search(store: Store, params: URLSearchParams) {
       rankArgs.push(variants);
     }
   }
-  const { results } = await store.db.prepare(`SELECT resources.*, ${score} FROM resources WHERE ${where.join(' AND ')}
+  const { results } = await store.db.prepare(`SELECT ${resourceColumns}, ${score} FROM resources WHERE ${where.join(' AND ')}
     ORDER BY score DESC, created_at DESC, id LIMIT ? OFFSET ?`).bind(...rankArgs, ...args, limit + 1, offset).all<ResourceRow>();
   return { items: results.slice(0, limit).map((row) => sharedView(readResource(row))), limit, offset,
     next_offset: results.length > limit ? offset + limit : null };
@@ -112,14 +113,4 @@ export async function listTopics(store: Store) {
     FROM resources, json_each(resources.topics) t WHERE ${shared}
     GROUP BY t.value ORDER BY count DESC, topic LIMIT 200`).all<{ topic: string; count: number }>();
   return results;
-}
-
-export async function duplicates(store: Store, resource: Resource) {
-  const links = (resource.pending_update ?? resource).links.map(({ url }) => url.replace(/\/$/, ''));
-  if (!links.length) return 0;
-  const row = await store.db.prepare(`SELECT count(*) AS count FROM resources WHERE id != ?
-    AND ${shared} AND EXISTS (SELECT 1 FROM json_each(resources.links) old
-      JOIN json_each(?) incoming ON rtrim(json_extract(old.value, '$.url'), '/') = incoming.value)`)
-    .bind(resource.id, JSON.stringify(links)).first<{ count: number }>();
-  return row?.count ?? 0;
 }

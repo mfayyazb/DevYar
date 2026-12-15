@@ -2,7 +2,7 @@ import { permitsAutoDestination, type Settings } from '../config.ts';
 import type { Store } from '../db/store.ts';
 import { extract, normalize } from './extractor.ts';
 import { clipped, isCategory, isId, isKind, maxResourceKinds, resourceKinds, type Category, type Draft, type Publication, type Resource } from './model.ts';
-import { fields, InputError, optionalString } from './validator.ts';
+import { fields, InputError, object, optionalString } from './validator.ts';
 import { editTaxonomy, inferTaxonomy, libraryTopic, taxonomy } from './taxonomy.ts';
 
 function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
@@ -30,7 +30,9 @@ function updateFields(draft: Draft, data: Record<string, unknown>): Draft {
     kind = main;
     additional = others;
   }
-  return { ...revised, category, kind, source_message_ids: draft.source_message_ids,
+  const extras = data.extras === undefined ? draft.extras : object(data.extras);
+  if (extras && JSON.stringify(extras).length > 6000) throw new InputError('حجم اطلاعات تکمیلی بیش از حد مجاز است.');
+  return { ...revised, category, kind, source_message_ids: draft.source_message_ids, extras,
     metadata: { ...draft.metadata, secondary_categories: secondary?.length ? secondary : undefined,
       additional_kinds: additional.length ? additional : undefined } };
 }

@@ -2,13 +2,13 @@ import { response } from '../api/routes.ts';
 import { boundedInt, settings, type Env } from '../config.ts';
 import { analyze } from '../ai/provider.ts';
 import { extract, normalize } from '../core/extractor.ts';
-import { isCategory, isKind, kinds, linkTypes, maxResourceKinds, now, positiveId } from '../core/model.ts';
+import { isCategory, isKind, kinds, linkTypes, maxResourceKinds, now, originalPost, positiveId } from '../core/model.ts';
 import { changeUser, createInvite } from '../core/membership.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { categoryLabels, configView, runtimeEnv, savedSettings, saveSettings } from '../core/runtime-settings.ts';
 import { kindFilter, searchTaxonomy, tagFilter, tagVariants } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
-import { type Store } from '../db/store.ts';
+import { resourceChannelSearch, resourceLinkSearch, type Store } from '../db/store.ts';
 import { TelegramClient, TelegramFailure } from '../telegram/client.ts';
 import { sourceLinks } from '../telegram/links.ts';
 import { publish } from '../telegram/publication.ts';
@@ -190,7 +190,8 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     const state = url.searchParams.get('status') || '';
     if (state && !states.includes(state)) throw new InputError('وضعیت معتبر نیست.');
     const conditions = ["(?='' OR status=?)",
-      `(?='' OR instr(${searchable("title || ' ' || coalesce(summary,'') || ' ' || content || ' ' || topics || ' ' || links || ' ' || coalesce(channel,'')")},?)>0)`];
+      `(?='' OR instr(${searchable(`title || ' ' || coalesce(summary,'') || ' ' || content || ' ' || topics || ' ' || extras || ' ' ||
+        ${resourceLinkSearch} || ' ' || ${resourceChannelSearch}`)},?)>0)`];
     const values: (string | number)[] = [state, state, query, query];
     searchTaxonomy(url.searchParams, conditions, values);
     for (const [param, sql, valid] of [
@@ -246,16 +247,24 @@ export async function panelApi(request: Request, env: Env, store: Store) {
     return response({ deleted: result.meta.changes === 1 });
   }
 
-  const detail = /^resources\/([a-f0-9-]{36})(?:\/(review|retry|analyze))?$/.exec(path);
+  const detail = /^resources\/([a-f0-9-]{36})(?:\/(review|retry|analyze|attach-origin))?$/.exec(path);
   if (!detail) return response({ error: 'یافت نشد.' }, 404);
   const resource = await store.resource(detail[1]);
   if (!resource) return response({ error: 'منبع یافت نشد.' }, 404);
-  if (!detail[2] && method === 'GET') return response({ ...resource, telegram_links: sourceLinks(resource, 40) });
+  if (!detail[2] && method === 'GET') return response({ ...resource, telegram_links: sourceLinks(resource, 40),
+    original_content: originalPost(resource.pending_update ?? resource), origins: await store.origins(resource.id),
+    origin_candidates: await store.originCandidates(resource.id) });
   if ((!detail[2] && !['DELETE', 'PATCH'].includes(method)) || (detail[2] && method !== 'POST')) {
     return response({ error: 'روش معتبر نیست.' }, 405);
   }
   const body = await jsonObject(request);
   if (!revisionMatches(resource, body.revision)) throw new InputError('منبع تغییر کرده است. دوباره بازش کنید.', 409);
+
+  if (detail[2] === 'attach-origin') {
+    if (typeof body.target_id !== 'string' || !/^[a-f0-9-]{36}$/.test(body.target_id)) throw new InputError('منبع مقصد معتبر نیست.');
+    if (!await store.attachOrigins(resource, body.target_id)) throw new InputError('پیشنهاد اتصال منشأ تغییر کرده است.', 409);
+    return response({ id: body.target_id });
+  }
 
   if (method === 'DELETE') {
     if (body.confirmation !== resource.id) throw new InputError('حذف منبع تأیید نشده است.');

@@ -1,5 +1,5 @@
 import { secretMatches, settings, type Env, type Settings } from '../config.ts';
-import { Store, readResource, type ResourceRow } from '../db/store.ts';
+import { Store, readResource, resourceSelect, type ResourceRow } from '../db/store.ts';
 import { categories, clipped, isCategory, isKind, kinds, maxResourceKinds, now, positiveId, resourceCategories,
   resourceKinds, type Draft, type Resource } from '../core/model.ts';
 import { categoryTag } from '../core/extractor.ts';
@@ -24,7 +24,8 @@ const code = (resource: Resource, action: string) => `d:${resource.id}:${resourc
 const shown = (resource: Resource) => resource.pending_update ?? resource;
 const reviewable = (resource: Resource) => resource.status === 'pending' || resource.pending_update !== null;
 const draftSignature = (draft: Draft) => JSON.stringify([draft.content, draft.category, draft.links, draft.source_message_ids,
-  draft.metadata.secondary_categories, draft.metadata.attachments, draft.metadata.telegram?.context_complete, draft.metadata.telegram?.protected]);
+  draft.metadata.secondary_categories, draft.metadata.attachments, draft.metadata.telegram?.context_digest,
+  draft.metadata.telegram?.context_complete, draft.metadata.telegram?.protected]);
 
 const buttonFor = (resource: Resource, text: string, action: string) => ({ text, callback_data: code(resource, action) });
 function keyboard(resource: Resource): Keyboard {
@@ -52,13 +53,15 @@ async function preview(store: Store, config: Settings, resource: Resource, clien
     secondary.length ? `تاپیک‌های فرعی: ${secondary.join('، ')}` : '',
     subjects.length ? `موضوعات: ${subjects.join('، ')}` : '',
     draft.topics.length ? `تگ‌ها: ${draft.topics.join('، ')}` : '',
-    ...draft.links.slice(0, 5).map(({ url }) => url),
+    ...draft.links.slice(0, 5).map(({ url, type, label }) => label ? `${label}: ${url}` : type === 'demo' ? `دمو: ${url}` : url),
   ].filter(Boolean).join('\n');
-  const controls = target.controls ?? (reviewable(resource) ? keyboard(resource) : []);
+  const candidates = !target.controls && resource.status === 'pending' ? await store.originCandidates(resource.id) : [];
+  const controls = target.controls ?? (reviewable(resource) ? [...keyboard(resource), ...candidates.map(({ title }, index) =>
+    [buttonFor(resource, `ثبت منشأ برای ${clipped(title, 43)}`, `j${index}`)])] : []);
   let messageId = target.editId;
   if (messageId) await client.editText(chat, messageId, clipped(text, 3800), controls);
   else messageId = sentId(await client.send(chat, topic, clipped(text, 3800), target.replyTo, controls));
-  await store.rememberPreview(chat, topic, messageId, resource);
+  await store.rememberPreview(chat, topic, messageId, resource, candidates.map(({ id }) => id));
 }
 
 type TaxonomyMenu = 'tm' | 'ts' | 'su';
@@ -134,8 +137,12 @@ async function capture(store: Store, client: TelegramClient, env: Env, config: S
     const context = await buildContext(store, chat, topic, id, config);
     const ref = `telegram:${chat}:${context.root}`;
     const current = context.previous ?? await store.source(ref);
-    const draft = contextDraft({ ...context, previous: current }, message.message_id, config, explicit);
-    if (!draft) return notify('متن یا پیوستی از این گفتگو در دسترس نیست.');
+    if (current && current.source_ref !== ref && !context.previous) return notify('این پیام قبلاً به‌عنوان منشأ یک منبع ثبت شده است.');
+    const extracted = contextDraft({ ...context, previous: current }, message.message_id, config, explicit);
+    if (!extracted) return notify('متن یا پیوستی از این گفتگو در دسترس نیست.');
+    const { draft, contextText } = extracted;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(contextText));
+    draft.metadata.telegram!.context_digest = btoa(String.fromCharCode(...new Uint8Array(digest)));
     if (current?.status === 'approved' && config.approval === 'automatic') {
       if (current.metadata.telegram?.notice_command_id !== message.message_id) await notify('این گفتگو قبلاً ثبت شده است.');
       return;
@@ -158,7 +165,7 @@ async function capture(store: Store, client: TelegramClient, env: Env, config: S
     }
     const catalog = taxonomyForSource(await taxonomy(store.db), draft, config);
     const result = await analyze(draft, env, visibility === 'internal' || current?.visibility === 'internal', undefined,
-      Boolean(draft.metadata.telegram?.explicit_category), catalog);
+      Boolean(draft.metadata.telegram?.explicit_category), catalog, contextText);
     if (result.error || result.draft === draft) return notify(aiOffline);
     const processed = readyDraft(result.draft, current ? 'manual' : config.approval);
     let updated: Resource | null;
@@ -222,7 +229,8 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
     case 'latest': {
       if (name === 'search' && !rest) return send('نمونه: /search کتابخانهٔ React');
       const { items } = await result();
-      return send(items.length ? items.map((item) => `${item.title}\n${item.links[0]?.url ?? item.summary ?? ''}`).join('\n\n') : 'منبعی پیدا نشد.');
+      return send(items.length ? items.map((item) => `${item.title}\n${item.links.find(({ is_primary }) => is_primary)?.url ??
+        item.links[0]?.url ?? item.summary ?? ''}`).join('\n\n') : 'منبعی پیدا نشد.');
     }
     case 'stats': {
       const row = await store.db.prepare("SELECT count(*) AS count FROM resources WHERE status='approved' AND visibility='shared'").first<{ count: number }>();
@@ -235,7 +243,7 @@ async function command(store: Store, client: TelegramClient, config: Settings, m
     case 'pending': {
       if (!admin) return send('این دستور برای مدیر است.');
       if (!groupScope(message, config)) return send('صف بررسی را در تاپیک مجاز باز کنید.');
-      const { results } = await store.db.prepare(`SELECT * FROM resources WHERE (status='pending' OR pending_update IS NOT NULL)
+      const { results } = await store.db.prepare(`${resourceSelect} WHERE (status='pending' OR pending_update IS NOT NULL)
         AND json_extract(metadata, '$.telegram.chat_id') = ? AND json_extract(metadata, '$.telegram.topic_id') = ?
         ORDER BY updated_at DESC LIMIT 5`).bind(chat, topic).all<ResourceRow>();
       if (!results.length) return send('این تاپیک منبعی در صف بررسی ندارد.');
@@ -315,6 +323,17 @@ async function callback(store: Store, client: TelegramClient, config: Settings, 
     return preview(store, config, resource, client, chat, topic, { editId });
   }
   const action = match[3];
+  if (/^j[0-2]$/.test(action)) {
+    const entry = (await store.message(chat, editId))?.metadata.preview;
+    const target = entry?.id === resource.id && entry.revision === resource.revision && entry.originTargets?.[Number(action[1])];
+    if (!target || !await store.attachOrigins(resource, target)) {
+      await client.answer(query.id, 'پیشنهاد تغییر کرده است. پیش‌نمایش را دوباره باز کنید.');
+      return preview(store, config, resource, client, chat, topic, { editId });
+    }
+    await client.answer(query.id, 'منشأ ثبت شد.');
+    await client.editText(chat, editId, `پیام به‌عنوان منشأ ثبت شد.\n${(await store.resource(target))?.title ?? ''}`, []);
+    return;
+  }
   const back = [[buttonFor(resource, 'بازگشت', 'v')]];
   const menu = /^(tm|ts|su)(\d*)$/.exec(action);
   const selection = /^([msu])(\d+)$/.exec(action);

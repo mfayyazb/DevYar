@@ -79,12 +79,12 @@ export async function answerQuestion(question: string, env: Env) {
 }
 
 export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: AIProvider,
-  preserveCategory = false, catalog?: Taxonomy): Promise<{ draft: Draft; error?: string; retry?: boolean }> {
+  preserveCategory = false, catalog?: Taxonomy, contextText = draft.content): Promise<{ draft: Draft; error?: string; retry?: boolean }> {
   const attachmentTypes = [...new Set(draft.metadata.attachments?.map(({ type }) => type))];
-  const content = draft.content.trim() ? draft.content : attachmentTypes.length ?
+  const content = contextText.trim() ? contextText : attachmentTypes.length ?
     `Telegram attachment types: ${attachmentTypes.join(', ')}. No caption or media contents are available.` : '';
   if (env.AI_ENABLED !== 'true' || (internal && env.AI_ALLOW_INTERNAL !== 'true') ||
-      suspicious.test(draft.content) || draft.metadata.telegram?.protected || !content) return { draft };
+      suspicious.test(contextText) || draft.metadata.telegram?.protected || !content) return { draft };
   const provider = mock ?? configuredProvider(env);
   if (!provider) return { draft, error: 'ai_not_configured', retry: false };
   try {
@@ -104,9 +104,9 @@ export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: 
       return { draft, error: 'ai_invalid_output', retry: false };
     }
     const proposed = fields(draft, suggestion);
-    const evidence = normalize(draft.content);
+    const evidence = normalize(contextText);
     const validText = (text: string | null) => text && !suspicious.test(text) && !/https?:\/\/|www\./i.test(text);
-    const evidenceTopics = new Set(topicsFromText(draft.content));
+    const evidenceTopics = new Set(topicsFromText(contextText));
     const proposedTopics = proposed.topics.filter((topic) => evidenceTopics.has(topicName(topic)) ||
       evidence.includes(normalize(topic)) || evidence.includes(normalize(topicName(topic).replaceAll('-', ' '))));
     const features = /\b(?:license|free|open.source|mit|apache|gpl|offline|self.hosted)\b|رایگان|متن باز|آفلاین/gi;
@@ -125,7 +125,7 @@ export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: 
       kind: proposed.kind === 'unknown' ? draft.kind : proposed.kind,
       category,
       topics: uniqueTags([...proposedTopics, ...draft.topics], 10),
-      metadata: { ...(catalog ? inferTaxonomy(draft, catalog, suggestion) : draft.metadata), secondary_categories: [...new Set(secondary)]
+      metadata: { ...(catalog ? inferTaxonomy(draft, catalog, suggestion, contextText) : draft.metadata), secondary_categories: [...new Set(secondary)]
         .filter((key) => key !== category && key !== 'other' && key !== 'llm_coding').slice(0, 2) },
     } };
   } catch (error) {

@@ -37,7 +37,8 @@ before(async () => {
   store = new Store(env.DB);
   async function migration(file) {
     const schema = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
-    await env.DB.batch(schema.split(';').map((part) => part.trim()).filter(Boolean).map((query) => env.DB.prepare(query)));
+    const statements = schema.includes('-- statement') ? schema.split(/\r?\n-- statement\r?\n/) : schema.split(';');
+    await env.DB.batch(statements.map((part) => part.trim()).filter(Boolean).map((query) => env.DB.prepare(query)));
   }
   await migration('0001_library.sql');
   await migration('0002_app_settings.sql');
@@ -50,8 +51,11 @@ before(async () => {
   await migration('0004_telegram_membership.sql');
   await migration('0005_telegram_topics.sql');
   await migration('0006_resource_taxonomy.sql');
+  await env.DB.prepare("UPDATE resources SET links=?,channel='@legacy' WHERE id='legacy'")
+    .bind(json([{ url: 'https://example.com/demo', type: 'demo' }])).run();
+  await migration('0007_resource_links_origins.sql');
   legacy = { record: await store.resource('legacy'), settings: await env.DB.prepare('SELECT * FROM app_settings').first(),
-    topic: await env.DB.prepare('SELECT thread_id FROM library_topics LIMIT 1').first('thread_id') };
+    topic: await env.DB.prepare('SELECT thread_id FROM library_topics LIMIT 1').first('thread_id'), origins: await store.origins('legacy') };
 });
 beforeEach(async (context) => {
   panelTestClient++;
@@ -134,7 +138,7 @@ const privateWire = (id, from, text) => wire(id, undefined, text, { chat: { id: 
 test('D1 has the expected application tables and responds to health checks', async () => {
   const rows = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all();
   assert.deepEqual(rows.results.map((row) => row.name), ['app_settings', 'bot_invites', 'bot_users', 'library_subjects',
-    'library_topics', 'messages', 'resources', 'telegram_topics']);
+    'library_topics', 'messages', 'resource_links', 'resource_origins', 'resources', 'telegram_topics']);
   assert.deepEqual(await (await callWorker('/health')).json(), { status: 'ok', database: 'd1' });
 });
 
@@ -185,6 +189,8 @@ test('migration preserves an old combined category, tags, pending edit and topic
   assert.equal(legacy.settings.revision, 9);
   assert.equal(JSON.parse(legacy.settings.overrides).TOPIC_MAPPING, '{"llm_coding":30}');
   assert.equal(legacy.topic, 30);
+  assert.equal(legacy.record.links[0].type, 'demo');
+  assert.equal(legacy.origins[0].channel, '@legacy');
 });
 
 test('extracts links, hashtags, captions, Persian and English aliases without AI', () => {
@@ -196,6 +202,77 @@ test('extracts links, hashtags, captions, Persian and English aliases without AI
   assert.equal(extract([{ text: 'پرامپت: متن آزمایشی', metadata: {} }], 'پرامپت: متن آزمایشی', []).kind, 'prompt');
   assert.equal(extract([{ text: 'ایده: یک ابزار بسازیم', metadata: {} }], 'ایده: یک ابزار بسازیم', []).kind, 'idea');
   assert.deepEqual(topicsFromText('#ReactJS #سه_بعدی'), ['react', '3d']);
+});
+
+test('stores WeedsJS and ProcThreeTree demo links separately from their repositories', async () => {
+  const examples = [
+    ['WeedsJS', 'maxliebscher.github.io/WeedsJS', 'github.com/maxliebscher/weedsjs'],
+    ['ProcThreeTree', 'samg-coder.github.io/ProcThreeTree', 'github.com/SamG-Coder/ProcThreeTree'],
+  ];
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  for (const [title, demo, repository] of examples) {
+    const body = { title, content: `${title} برای تولید گیاهان سه‌بعدی\nتست آنلاین:\n\n${demo}\nسورس کد:\n${repository}` };
+    const created = await panel('resources', 'POST', body, cookie, address, title);
+    assert.equal(created.status, 201);
+    const resource = await created.json();
+    assert.deepEqual(resource.links.map(({ type }) => type), ['demo', 'repository']);
+    const edited = await panel(`resources/${resource.id}`, 'PATCH', { revision: resource.revision,
+      links: [{ url: `https://${demo}`, type: 'demo', label: 'تست آنلاین', is_primary: false },
+        { url: `https://${repository}`, type: 'repository', is_primary: true }], extras: { output_formats: ['GLB'] },
+    }, cookie);
+    assert.equal(edited.status, 200);
+    const { results } = await env.DB.prepare('SELECT role,label,is_primary FROM resource_links WHERE resource_id=? ORDER BY id')
+      .bind(resource.id).all();
+    assert.deepEqual(results, [{ role: 'demo', label: 'تست آنلاین', is_primary: 0 },
+      { role: 'repository', label: null, is_primary: 1 }]);
+    assert.deepEqual((await edited.json()).extras, { output_formats: ['GLB'] });
+  }
+});
+
+test('the bot and the panel can attach distinct origins to one approved resource after confirmation', async () => {
+  const posted = now() - 150;
+  const firstText = 'ایوانا ابزاری سبک و چندپلتفرمی است.\nhttps://github.com/Iwanian/Iwana-VPN';
+  const profile = (username) => ({ forward_origin: { type: 'channel', chat: { username }, date: posted } });
+  const capture = async (id, body, origin) => {
+    const root = wire(id, 10, body, origin);
+    await message(root);
+    await message(reply(id + 1, root));
+    return draftBy(id);
+  };
+  const existing = await capture(1101, firstText, profile('Linuxor'));
+  await review(existing, 'b');
+  await env.DB.prepare('UPDATE app_settings SET overrides=? WHERE id=1').bind(json({ APPROVAL_MODE: 'automatic' })).run();
+  const incoming = await capture(1111, `${firstText}?utm_source=telegram`, profile('OtherSource'));
+  assert.equal(incoming.status, 'pending');
+  const preview = calls.find(({ method, args }) => method === 'sendMessage' && args.reply_parameters?.message_id === 1112);
+  const choice = preview.args.reply_markup.inline_keyboard.flat().find(({ callback_data }) => callback_data.endsWith(':j0'));
+  const marker = await env.DB.prepare("SELECT message_id FROM messages WHERE json_extract(metadata,'$.preview.id')=?")
+    .bind(incoming.id).first('message_id');
+  await update({ callback_query: { id: 'attach-source', from: member, message: wire(marker, 10), data: choice.callback_data } });
+  assert.equal(await store.resource(incoming.id), null);
+  assert.equal((await draftBy(1111)).id, existing.id);
+  assert.equal((await draftBy(1101)).content, firstText);
+  assert.deepEqual((await store.origins(existing.id)).map(({ channel, published_at }) => [channel, published_at]),
+    [['@Linuxor', posted], ['@OtherSource', posted]]);
+  await message(reply(1113, wire(1111, 10, firstText)));
+  assert.equal((await store.origins(existing.id)).length, 2);
+  assert.equal(calls.some(({ method }) => method === 'forwardMessage'), false);
+
+  await env.DB.prepare("UPDATE app_settings SET overrides='{}' WHERE id=1").run();
+  const book = 'ترجمهٔ فارسی Clean Code در سی‌شارپ\nhttps://github.com/hheydarian/clean-code-in-csharp-persian';
+  const saved = await capture(1121, book, profile('FirstReader'));
+  await review(saved, 'b');
+  const copy = await capture(1131, book, profile('SecondReader'));
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  const details = await (await panel(`resources/${copy.id}`, 'GET', undefined, cookie)).json();
+  assert.deepEqual(details.origin_candidates.map(({ id }) => id), [saved.id]);
+  const stale = await panel(`resources/${copy.id}/attach-origin`, 'POST', { revision: copy.revision + 1, target_id: saved.id }, cookie);
+  assert.equal(stale.status, 409);
+  const attached = await panel(`resources/${copy.id}/attach-origin`, 'POST', { revision: copy.revision, target_id: saved.id }, cookie);
+  assert.equal(attached.status, 200);
+  const resource = await (await panel(`resources/${saved.id}`, 'GET', undefined, cookie)).json();
+  assert.deepEqual(resource.origins.map(({ channel }) => channel), ['@FirstReader', '@SecondReader']);
+  assert.ok(resource.origins.every(({ message_url }) => message_url.startsWith('https://t.me/c/')));
 });
 
 test('captures nested replies and branches, excludes adjacent topics, and deduplicates delivery', async () => {
@@ -212,7 +289,7 @@ test('captures nested replies and branches, excludes adjacent topics, and dedupl
   assert.equal(pending.category, '3d_simulation');
   assert.equal(pending.metadata.telegram.context_complete, true);
   assert.deepEqual(pending.source_message_ids, [101, 102, 103, 104]);
-  assert.doesNotMatch(pending.content, /مستقل|رشتهٔ دیگر|DevYar_bot/);
+  assert.equal(pending.content, root.text);
   assert.equal(calls.filter(({ method }) => method === 'sendMessage').length, 1);
   assert.equal((await callWorker(`/api/v1/resources/${pending.id}`, 'GET', env.API_READ_TOKEN)).status, 404);
   await review(pending, 'a', { id: 725, first_name: 'بدون مجوز' });
@@ -232,7 +309,8 @@ test('captures nested replies and branches, excludes adjacent topics, and dedupl
   await message(reply(109, root));
   const next = await draftBy(101);
   assert.doesNotMatch(next.content, /پس از انتشار/);
-  assert.match(next.pending_update.content, /پس از انتشار/);
+  assert.equal(next.pending_update.content, root.text);
+  assert.ok(next.pending_update.source_message_ids.includes(108));
   await review(next, 'r');
   assert.equal((await draftBy(101)).status, 'approved');
   assert.equal((await draftBy(101)).pending_update, null);

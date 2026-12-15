@@ -41,7 +41,8 @@ export async function finishCapture(store: Store, resource: Resource, env: Env, 
 
 async function approveCapture(store: Store, saved: Resource, task: Processing, config: Settings, client?: TelegramClient) {
   if (task.mode !== 'automatic') return saved;
-  if (config.approval !== 'automatic' || await botRole(store.db, config, Number(saved.submitted_by)) === 'guest') {
+  if (config.approval !== 'automatic' || await botRole(store.db, config, Number(saved.submitted_by)) === 'guest' ||
+      (await store.originCandidates(saved.id)).length > 0) {
     return store.stage(saved, { ...saved, metadata: { ...saved.metadata, processing: { ...task, mode: 'manual' } } });
   }
   const delivery = await publicationFor(saved, config, store.db, false, true);

@@ -86,7 +86,7 @@ function typedLink(raw: string, context: string): { link: Link; label: string | 
   if (['arxiv.org', 'openreview.net', 'biorxiv.org'].includes(host)) type = 'paper';
   if (['youtube.com', 'youtu.be', 'vimeo.com'].includes(host)) type = 'video';
   if (/\/(?:releases\/download|download)\//i.test(url.pathname) || /\.(?:zip|tar|gz|msi|dmg)$/i.test(url.pathname)) type = 'download';
-  if (type === 'website' && /(?:demo|دمو)\s*[:：]?\s*$/i.test(context.slice(-35))) type = 'demo';
+  if (type === 'website' && /(?:\bdemo\b|(?:تست|دموی?|نسخه[ٔ‌ی\s]*)(?:[\s‌]+(?:آنلاین|زنده|تعاملی))?)\s*[:：]?\s*$/iu.test(context.slice(-70))) type = 'demo';
   return { link: { url: raw.match(/^https?:\/\//i) ? raw : url.href, type }, label };
 }
 
@@ -96,6 +96,11 @@ export function linkKey(value: string) {
   for (const key of [...url.searchParams.keys()]) if (/^(?:utm_.+|fbclid|gclid)$/i.test(key)) url.searchParams.delete(key);
   url.searchParams.sort();
   return url.href;
+}
+
+export function linkIdentity(value: string) {
+  const key = linkKey(value);
+  return key && (/[?#]/.test(key) ? key : key.replace(/\/+$/, ''));
 }
 
 export function extractLinks(messages: Pick<Message, 'text' | 'metadata'>[]) {

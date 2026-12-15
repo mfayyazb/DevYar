@@ -1,5 +1,5 @@
 import { clipped, resourceCategories, type Attachment, type Category, type ContextPart, type Draft, type Message, type Resource } from './model.ts';
-import { extract, linkKey } from './extractor.ts';
+import { extract, linkIdentity } from './extractor.ts';
 import type { Store } from '../db/store.ts';
 import type { Settings } from '../config.ts';
 
@@ -32,7 +32,7 @@ export async function buildContext(store: Store, chat: number, topic: number, st
     previous: earlier, albumIds: album.length ? album.map((row) => row.message_id) : undefined };
 }
 
-export function contextDraft(context: Context, commandId: number, config: Settings, explicit?: Category): Draft | null {
+export function contextDraft(context: Context, commandId: number, config: Settings, explicit?: Category) {
   const base = context.previous?.pending_update ?? context.previous;
   const baseMeta = base?.metadata.telegram;
   const oldParts = baseMeta?.parts ?? [];
@@ -87,14 +87,21 @@ export function contextDraft(context: Context, commandId: number, config: Settin
   const primary = explicit ?? base?.category ?? fields.category;
   const extraCategories = (base ? resourceCategories(base) : [fields.category, ...secondaryCategories])
     .filter((key) => key !== 'other' && key !== primary);
-  const newLinks = new Map(fields.links.map((link) => [linkKey(link.url), link]));
-  for (const link of base?.links ?? []) if (!newLinks.has(linkKey(link.url)) && newLinks.size < 40) newLinks.set(linkKey(link.url), link);
-  const origin = context.rows.find((row) => row.message_id === context.root)?.metadata.forward_origin as
-    { type?: string; chat?: { username?: string; title?: string } } | undefined;
+  const newLinks = new Map(fields.links.map((link) => [linkIdentity(link.url), link]));
+  for (const link of base?.links ?? []) {
+    const key = linkIdentity(link.url);
+    if (newLinks.has(key) || newLinks.size < 40) newLinks.set(key, link);
+  }
+  const root = context.rows.find((row) => row.message_id === context.root);
+  const original = parts.get(context.root)?.text ?? '';
+  if (!original.trim() && !attachments.length) return null;
+  const origin = root?.metadata.forward_origin as
+    { type?: string; date?: number; chat?: { username?: string; title?: string } } | undefined;
   const handle = origin?.chat?.username;
   const channel = origin?.type === 'channel' ? (typeof handle === 'string' && /^[a-z0-9_]{3,32}$/iu.test(handle) ?
     '@' + handle : typeof origin.chat?.title === 'string' ? clipped(origin.chat.title, 160) : null) : null;
-  return { ...fields,
+  const attribution = !channel && /(?:^|\n)(@[a-z\d_]{3,32}(?:\s*~\s*[a-z\d_@.-]{1,48})?)\s*$/iu.exec(original)?.[1];
+  const draft: Draft = { ...fields, content: original, extras: base?.extras,
     channel: channel ?? base?.channel ?? context.previous?.channel,
     title: base?.title ?? fields.title,
     summary: base?.summary ?? fields.summary,
@@ -106,10 +113,13 @@ export function contextDraft(context: Context, commandId: number, config: Settin
     metadata: { ...base?.metadata, attachments, secondary_categories: extraCategories.length ? extraCategories : undefined,
       additional_kinds: base?.metadata.additional_kinds, telegram: {
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
-      parts: ordered.map(({ part }) => part), context_complete: complete, notice_command_id: commandId,
+      parts: ordered.map(({ part }) => ({ ...part, start: 0, end: part.id === context.root ? original.length : 0 })),
+      original_only: true, published_at: origin?.date ?? root?.created_at ?? baseMeta?.published_at,
+      attribution_hint: attribution || baseMeta?.attribution_hint, context_complete: complete, notice_command_id: commandId,
       album_ids: context.albumIds ?? baseMeta?.album_ids,
       explicit_category: Boolean(explicit || category || baseMeta?.explicit_category),
       protected: Boolean(baseMeta?.protected || accepted.some((row) => row.metadata.protected)),
     } },
   };
+  return { draft, contextText: combined };
 }

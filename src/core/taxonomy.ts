@@ -96,9 +96,9 @@ const initialSubjectNames = ['', 'تصویر', 'پرامپت', 'سه‌بعدی'
   'طراحی رابط کاربری', 'ویدئو', 'صدا و گفتار', 'بازی‌سازی', 'انیمیشن', 'وب', 'امنیت', 'داده و تحلیل',
   'دستیارهای هوشمند', 'اتوماسیون', 'آموزش', 'زیرساخت', 'علم و فناوری'];
 
-export function inferTaxonomy(draft: Draft, catalog: Taxonomy, suggestion: Record<string, unknown> = {}): ResourceMeta {
+export function inferTaxonomy(draft: Draft, catalog: Taxonomy, suggestion: Record<string, unknown> = {}, context = draft.content): ResourceMeta {
   const { metadata } = draft;
-  const evidence = normalize(draft.content.replace(/https?:\/\/\S+/giu, ' '));
+  const evidence = normalize(context.replace(/https?:\/\/\S+/giu, ' '));
   const activeTopics = catalog.topics.filter(({ active }) => active);
   const roots = activeTopics.filter(({ parent_id }) => parent_id === null);
   const proposed = activeTopics.find(({ id }) => id === suggestion.primary_topic_id);

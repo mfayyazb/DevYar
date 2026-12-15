@@ -1,5 +1,5 @@
 import { secretMatches, settings, type Env } from '../config.ts';
-import { Store, readResource, type ResourceRow } from '../db/store.ts';
+import { Store, readResource, resourceSelect, type ResourceRow } from '../db/store.ts';
 import { edit, publicationFor, revisionMatches, submit } from '../core/resources.ts';
 import { isShared, listTopics, search, sharedView } from '../core/search.ts';
 import { InputError, jsonObject } from '../core/validator.ts';
@@ -26,7 +26,7 @@ export async function api(request: Request, env: Env, store: Store) {
   if (route.startsWith('admin/')) {
     if (!await auth(request, env.API_ADMIN_TOKEN)) return response({ error: 'Unauthorized' }, 401);
     if (route === 'admin/pending' && request.method === 'GET') {
-      const { results } = await store.db.prepare(`SELECT * FROM resources WHERE status = 'pending'
+      const { results } = await store.db.prepare(`${resourceSelect} WHERE status = 'pending'
         OR pending_update IS NOT NULL ORDER BY updated_at DESC LIMIT 50`).all<ResourceRow>();
       return response({ items: results.map(readResource) });
     }
