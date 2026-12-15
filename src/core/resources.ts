@@ -1,4 +1,4 @@
-import type { Settings } from '../config.ts';
+import { permitsAutoDestination, type Settings } from '../config.ts';
 import type { Store } from '../db/store.ts';
 import { extract, normalize } from './extractor.ts';
 import { clipped, isCategory, isId, isKind, maxResourceKinds, resourceKinds, type Category, type Draft, type Publication, type Resource } from './model.ts';
@@ -114,5 +114,8 @@ export async function publicationFor(resource: Resource, config: Settings, db: D
     const label = clipped(managed ? managed.name : config.labels[draft.category], 70);
     throw new InputError(`برای «${label}» مقصد فعال نیست. در پنل ← تنظیمات تاپیک‌ها مقصد را تعیین کنید.`);
   }
-  return { status: 'queued', target_chat_id: target.chat, target_topic_id: target.topic };
+  if (automatic && !permitsAutoDestination(config, target.chat, target.topic)) {
+    return { status: 'skipped', error: 'destination_restricted' };
+  }
+  return { status: 'queued', target_chat_id: target.chat, target_topic_id: target.topic, automatic: automatic ? true : undefined };
 }

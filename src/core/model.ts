@@ -36,6 +36,7 @@ export type Publication = {
   status: 'queued' | 'sending' | 'published' | 'failed' | 'uncertain' | 'skipped';
   target_chat_id?: number; target_topic_id?: number; message_id?: number; info_message_id?: number;
   forwarded_ids?: number[]; error?: string; claimed_at?: number; attempts?: number; next_at?: number;
+  automatic?: true;
 };
 export type Processing = {
   state: 'queued' | 'processing' | 'ready' | 'retry' | 'failed';
@@ -77,3 +78,8 @@ export const isLinkType = (value: unknown): value is Link['type'] => linkTypes.i
 export const isId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value !== 0;
 export const positiveId = (value: unknown): value is number => isId(value) && value > 0;
 export const clipped = (value: string, size: number) => value.slice(0, size).replace(/[\uD800-\uDBFF]$/u, '');
+export function originalPost(draft: Draft) {
+  const origin = draft.metadata.telegram;
+  const root = origin?.parts?.find(({ id }) => id === origin.root_id);
+  return root ? draft.content.slice(root.start, root.end).trim() : draft.content;
+}

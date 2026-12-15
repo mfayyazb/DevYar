@@ -446,7 +446,10 @@ function taxonomyManager(data) {
         catalog = await api('session');
         await load();
         notice('از گزینه‌های فعال برداشته شد.');
-      }, 'danger')], { class: 'actions' }),
+      }, 'danger'), ...(type === 'topics' && row.thread_id > 1 ? [button('همگام‌سازی نام در تلگرام', async () => {
+        await api(`taxonomy/topics/${row.id}/sync-name`, 'POST');
+        notice('نام تاپیک در تلگرام هماهنگ شد.');
+      })] : [])], { class: 'actions' }),
     ]))] : []),
   ], { class: 'card stack' });
   return make('div', [section('topics', 'تاپیک‌های اصلی و فرعی', topics.filter(({ active }) => active)),
@@ -480,7 +483,9 @@ function settingsForm(data, topicSettings) {
     selection.hidden = scope.value === 'all';
     scope.addEventListener('change', () => { selection.hidden = scope.value === 'all'; });
     form.append(make('section', [el('h2', 'فعالیت بات در تاپیک‌ها'), field('محدودهٔ فعالیت', scope), selection,
-      field('شناسهٔ تاپیک‌های داخلی، با ویرگول', input('INTERNAL_TOPIC_IDS', data.values.INTERNAL_TOPIC_IDS))], { class: 'card stack' }));
+      field('شناسهٔ تاپیک‌های داخلی، با ویرگول', input('INTERNAL_TOPIC_IDS', data.values.INTERNAL_TOPIC_IDS)),
+      field('مقصدهای انتشار خودکار (گروه:تاپیک، جداشده با ویرگول)',
+        input('AUTO_PUBLISH_DESTINATIONS', data.values.AUTO_PUBLISH_DESTINATIONS))], { class: 'card stack' }));
     form.append(make('details', [el('summary', 'نگاشت‌های قبلی دسته‌ها'),
     el('p', 'برای هر دسته یک مقصد انتخاب کنید. اگر تاپیکی در فهرست نیست، در همان تاپیک /topic@DevYar_bot را بفرستید و شناسه‌ها را وارد کنید. گروه خالی یعنی همان گروه مبدأ.', { class: 'muted' }),
     ...topics.map(([key, label]) => {

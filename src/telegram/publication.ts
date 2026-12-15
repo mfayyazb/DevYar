@@ -1,5 +1,5 @@
 import type { Store } from '../db/store.ts';
-import type { Settings } from '../config.ts';
+import { permitsAutoDestination, type Settings } from '../config.ts';
 import { now, type Resource } from '../core/model.ts';
 import { publicationTarget } from '../core/resources.ts';
 import { sentId, TelegramClient, TelegramFailure } from './client.ts';
@@ -19,7 +19,8 @@ export async function publish(store: Store, resource: Resource, client: Telegram
   const target = queue.target_topic_id;
   const chat = queue.target_chat_id ?? telegram.chat_id;
   const destination = await publicationTarget(resource, config, store.db);
-  if (!target || !config.chats.has(telegram.chat_id) || destination?.topic !== target || destination.chat !== chat) {
+  if (!target || !config.chats.has(telegram.chat_id) || destination?.topic !== target || destination.chat !== chat ||
+      (queue.automatic && !permitsAutoDestination(config, chat, target))) {
     await store.publication(resource, { ...queue, status: 'skipped', error: 'source_or_target_restricted' });
     return;
   }

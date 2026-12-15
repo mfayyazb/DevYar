@@ -14,7 +14,7 @@ import { sourceLinks } from '../telegram/links.ts';
 import { publish } from '../telegram/publication.ts';
 import { beginSession, clearSession, hasSession, requireOrigin } from './session.ts';
 import { adminTags, mergeTags } from './tags.ts';
-import { archiveTaxonomyItem, saveTaxonomyItem, taxonomy } from '../core/taxonomy.ts';
+import { archiveTaxonomyItem, libraryTopic, saveTaxonomyItem, taxonomy, taxonomyForSource } from '../core/taxonomy.ts';
 
 const sessionResponse = (cookie: string) => Response.json({ ok: true }, {
   headers: { 'set-cookie': cookie, 'cache-control': 'no-store' },
@@ -38,6 +38,28 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (!await hasSession(request, env)) return response({ error: 'ابتدا وارد پنل شوید.' }, 401);
   if (path === 'session' && method === 'GET') return response({ categories: categoryLabels(await runtimeEnv(env)),
     kinds, maxResourceKinds, linkTypes, taxonomy: await taxonomy(env.DB) });
+  const syncName = /^taxonomy\/topics\/([1-9]\d*)\/sync-name$/.exec(path);
+  if (syncName && method === 'POST') {
+    const id = Number(syncName[1]);
+    if (!positiveId(id)) throw new InputError('شناسهٔ تاپیک معتبر نیست.');
+    const config = settings(await runtimeEnv(env));
+    const topic = await libraryTopic(env.DB, id);
+    const chat = topic?.chat_id ?? (config.chats.size === 1 ? [...config.chats][0] : undefined);
+    if (!chat || !config.chats.has(chat) || !topic?.thread_id || topic.thread_id <= 1) {
+      throw new InputError('برای تغییر نام، تاپیک و گروه مجاز را مشخص کنید.');
+    }
+    if (!env.TELEGRAM_BOT_TOKEN) throw new InputError('توکن بات تنظیم نشده است.');
+    try {
+      await new TelegramClient(env.TELEGRAM_BOT_TOKEN).call('editForumTopic', {
+        chat_id: chat, message_thread_id: topic.thread_id, name: topic.name,
+      });
+    } catch (error) {
+      if (error instanceof TelegramFailure) throw new InputError(`تغییر نام در تلگرام ناموفق بود (${error.reason}).`, 502);
+      throw error;
+    }
+    await store.topicStatement(chat, topic.thread_id, now(), topic.name).run();
+    return response({ ok: true });
+  }
   const item = /^taxonomy\/(topics|subjects)(?:\/([1-9]\d*))?$/.exec(path);
   if (item) {
     const type = item[1] === 'topics' ? 'topics' : 'subjects';
@@ -252,7 +274,8 @@ export async function panelApi(request: Request, env: Env, store: Store) {
   if (detail[2] === 'analyze') {
     const draft = resource.pending_update ?? resource;
     if (active.AI_ENABLED !== 'true') throw new InputError('پردازش AI در تنظیمات غیرفعال است.', 409);
-    const result = await analyze(draft, active, resource.visibility === 'internal', undefined, false, await taxonomy(env.DB));
+    const catalog = taxonomyForSource(await taxonomy(env.DB), draft, config);
+    const result = await analyze(draft, active, resource.visibility === 'internal', undefined, false, catalog);
     if (result.error) {
       if (resource.status !== 'approved') await store.stage(resource, { ...draft, metadata: { ...draft.metadata,
         processing: { state: 'failed', mode: 'manual', attempts: 1, next_at: 0, error: result.error },

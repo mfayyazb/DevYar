@@ -14,7 +14,7 @@ import { cached, mentioned, textOf, topicNameOf, topicOf, type Callback, type Te
 import { publish } from './publication.ts';
 import { awaitingInvite, botRole, identify, manages, redeemInvite } from '../core/membership.ts';
 import { finishCapture, readyDraft } from './processing.ts';
-import { taxonomy, type Taxonomy } from '../core/taxonomy.ts';
+import { taxonomy, taxonomyForSource, type Taxonomy } from '../core/taxonomy.ts';
 import { taxonomyCommand } from './taxonomy.ts';
 
 const ok = () => Response.json({ ok: true });
@@ -156,8 +156,9 @@ async function capture(store: Store, client: TelegramClient, env: Env, config: S
         ((visibility === 'internal' || current?.visibility === 'internal') && env.AI_ALLOW_INTERNAL !== 'true')) {
       return notify('ارسال این پیام به هوش مصنوعی مجاز نیست.');
     }
+    const catalog = taxonomyForSource(await taxonomy(store.db), draft, config);
     const result = await analyze(draft, env, visibility === 'internal' || current?.visibility === 'internal', undefined,
-      Boolean(draft.metadata.telegram?.explicit_category), await taxonomy(store.db));
+      Boolean(draft.metadata.telegram?.explicit_category), catalog);
     if (result.error || result.draft === draft) return notify(aiOffline);
     const processed = readyDraft(result.draft, current ? 'manual' : config.approval);
     let updated: Resource | null;

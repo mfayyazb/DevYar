@@ -7,7 +7,7 @@ import type { Store } from '../db/store.ts';
 import type { TelegramClient } from './client.ts';
 import { publish } from './publication.ts';
 import { alertOperator } from './alerts.ts';
-import { taxonomy } from '../core/taxonomy.ts';
+import { taxonomy, taxonomyForSource } from '../core/taxonomy.ts';
 
 export function readyDraft(draft: Draft, mode: Settings['approval']): Draft {
   return { ...draft, metadata: { ...draft.metadata, processing: { state: 'ready', mode, attempts: 1, next_at: 0 } } };
@@ -23,7 +23,7 @@ export async function finishCapture(store: Store, resource: Resource, env: Env, 
   const claimed = await store.stage(resource, { ...resource, metadata: { ...resource.metadata, processing: working } });
   if (!claimed) return null;
   const result = await analyze(claimed, env, claimed.visibility === 'internal',
-    undefined, Boolean(claimed.metadata.telegram?.explicit_category), await taxonomy(store.db));
+    undefined, Boolean(claimed.metadata.telegram?.explicit_category), taxonomyForSource(await taxonomy(store.db), claimed, config));
   const error = result.error ?? (result.draft === claimed ? 'ai_unavailable' : undefined);
   const retry = error && result.retry && attempts < 3;
   const processing: Processing = { ...working, mode: config.approval === 'manual' ? 'manual' : task.mode,

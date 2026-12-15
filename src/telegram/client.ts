@@ -25,6 +25,12 @@ export class TelegramClient {
         if (status === 400 && data?.description?.includes('message is not modified')) {
           throw new TelegramFailure(false, 'telegram_message_not_modified');
         }
+        if (status === 400 && method === 'editForumTopic' && /TOPIC_NOT_MODIFIED|topic (?:is )?not modified/i.test(data?.description ?? '')) {
+          return true;
+        }
+        if (method === 'editForumTopic' && /chat_admin_required|not enough rights|administrator rights|bot is not an administrator/i.test(data?.description ?? '')) {
+          throw new TelegramFailure(false, 'telegram_topic_permission');
+        }
         throw new TelegramFailure(!(status >= 400 && status < 500), `telegram_${status}`);
       }
       return data.result;

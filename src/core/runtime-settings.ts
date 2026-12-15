@@ -12,7 +12,8 @@ export const configDefaults = {
   CONTEXT_MAX_MESSAGES: '40', CONTEXT_MAX_CHARS: '24000', AI_ENABLED: 'false',
   AI_BASE_URL: '', AI_MODEL: '', AI_TIMEOUT_MS: '2500', AI_MAX_INPUT_CHARS: '8000', AI_MAX_OUTPUT_TOKENS: '300',
   APPROVAL_MODE: 'manual', CAPTURE_ENABLED: 'true', PUBLISH_TELEGRAM: 'true', PUBLISH_TAGS: 'false',
-  PUBLISH_SILENT: 'false', PUBLISH_ADS: 'false', PUBLISH_OTHER: 'false', CAPTURE_NOTICE: 'message', AI_LANGUAGE: 'fa',
+  PUBLISH_SILENT: 'false', PUBLISH_ADS: 'false', PUBLISH_OTHER: 'false', AUTO_PUBLISH_DESTINATIONS: '',
+  CAPTURE_NOTICE: 'message', AI_LANGUAGE: 'fa',
   SYSTEM_CHAT_ID: '', SYSTEM_THREAD_ID: '', CATEGORY_LABELS: '{}',
 } as const;
 type ConfigKey = keyof typeof configDefaults;
@@ -94,7 +95,7 @@ export async function saveSettings(env: Env, raw: unknown, revision: unknown) {
     overrides[key] = value;
   }
   const effective = { ...env, ...overrides };
-  try { settings(effective); } catch { throw new InputError('مقصد انتشار نامعتبر است یا به تاپیک داخلی اشاره می‌کند.'); }
+  try { settings(effective); } catch { throw new InputError('مقصد انتشار یا فهرست مقصدهای خودکار معتبر نیست.'); }
   const update = await env.DB.prepare(`UPDATE app_settings SET overrides = ?, revision = revision + 1,
     updated_at = ? WHERE id = 1 AND revision = ?`).bind(JSON.stringify(overrides), now(), revision).run();
   if (update.meta.changes !== 1) throw new InputError('تنظیمات تغییر کرده است. صفحه را تازه کنید.', 409);

@@ -717,6 +717,60 @@ test('managed topics, curated subjects and tags are independent and only the cha
   assert.deepEqual((await draftBy(703)).metadata.secondary_topic_ids, [child.id]);
 });
 
+test('AI routes by the original post and auto-publication stays inside the configured destinations', async (context) => {
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  const addTopic = async (name, thread_id) => (await panel('taxonomy/topics', 'POST', { name, thread_id, chat_id: chat }, cookie)).json();
+  const video = await addTopic('Video & Audio', 14);
+  const coding = await addTopic('LLM & Coding', 36);
+  const inner = await addTopic('Inner Production', 27);
+  const general = await addTopic('General', 1);
+  const config = await (await panel('settings', 'GET', undefined, cookie)).json();
+  assert.equal((await panel('settings', 'PUT', {
+    revision: config.revision, values: { AUTO_PUBLISH_DESTINATIONS: `${chat}:1` },
+  }, cookie)).status, 400);
+  assert.equal((await panel('settings', 'PUT', {
+    revision: config.revision, values: { APPROVAL_MODE: 'automatic', AUTO_PUBLISH_DESTINATIONS: `${chat}:14,${chat}:36` },
+  }, cookie)).status, 200);
+  const botCalls = [];
+  context.mock.method(globalThis, 'fetch', async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (new URL(url).pathname.endsWith('/editForumTopic')) {
+      botCalls.push(body);
+      return Response.json({ ok: true, result: true });
+    }
+    const input = JSON.parse(body.messages[1].content);
+    assert.deepEqual(input.catalog.topics.map(({ id }) => id), [video.id, coding.id]);
+    assert.ok(!input.catalog.topics.some(({ id }) => id === general.id || id === inner.id));
+    assert.match(body.messages[0].content, /main use case or output of original_post/);
+    if (input.text.includes('HyperFrames')) {
+      assert.match(input.original_post, /خروجی ویدئو/);
+      assert.doesNotMatch(input.original_post, /دیتابیس/);
+      assert.match(input.text, /دیتابیس/);
+      return aiReply(json({ primary_topic_id: video.id }));
+    }
+    return aiReply(json({ primary_topic_id: inner.id }));
+  });
+  const root = wire(731, 1, 'HyperFrames ابزار HTML و Codex با خروجی ویدئو');
+  await message(root);
+  await message(reply(732, root, 'در زیرساخت تیم دیتابیس هم داریم.'));
+  await message(reply(733, root, '@DevYar_bot'));
+  const resource = await draftBy(731);
+  assert.equal(resource.metadata.primary_topic_id, video.id);
+  assert.equal(resource.metadata.telegram.publication.target_topic_id, 14);
+  assert.equal(resource.metadata.telegram.publication.automatic, true);
+
+  const another = wire(734, 1, 'گفتگوی داخلی');
+  await message(another);
+  await message(reply(735, another, '@DevYar_bot'));
+  const excluded = await draftBy(734);
+  assert.equal(excluded.metadata.primary_topic_id, null);
+  assert.equal(excluded.metadata.telegram.publication.status, 'skipped');
+  assert.deepEqual(calls.filter(({ method }) => method === 'forwardMessage').map(({ args }) => args.message_thread_id), [14]);
+  assert.equal((await panel(`taxonomy/topics/${general.id}/sync-name`, 'POST', undefined, cookie)).status, 400);
+  assert.equal((await panel(`taxonomy/topics/${video.id}/sync-name`, 'POST', undefined, cookie)).status, 200);
+  assert.deepEqual(botCalls, [{ chat_id: chat, message_thread_id: 14, name: 'Video & Audio' }]);
+});
+
 test('official MCP client negotiates Streamable HTTP and cannot read unapproved resources', async () => {
   const pending = await (await submit({ content: 'مورد تأییدنشده', visibility: 'shared' }, 'pending-mcp')).json();
   const shared = await (await submit({ content: 'مورد تایید شده\nhttps://example.com', visibility: 'shared' }, 'shared-mcp')).json();

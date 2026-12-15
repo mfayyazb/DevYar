@@ -12,7 +12,8 @@ export type Env = {
   AI_TIMEOUT_MS?: string; AI_MAX_INPUT_CHARS?: string; AI_MAX_OUTPUT_TOKENS?: string;
   AI_ALLOW_INTERNAL?: string;
   APPROVAL_MODE?: string; CAPTURE_ENABLED?: string; PUBLISH_TELEGRAM?: string; PUBLISH_TAGS?: string;
-  PUBLISH_SILENT?: string; PUBLISH_ADS?: string; PUBLISH_OTHER?: string; CAPTURE_NOTICE?: string; AI_LANGUAGE?: string;
+  PUBLISH_SILENT?: string; PUBLISH_ADS?: string; PUBLISH_OTHER?: string; AUTO_PUBLISH_DESTINATIONS?: string;
+  CAPTURE_NOTICE?: string; AI_LANGUAGE?: string;
   SYSTEM_CHAT_ID?: string; SYSTEM_THREAD_ID?: string; CATEGORY_LABELS?: string;
   TELEGRAM_BOT_TOKEN?: string; TELEGRAM_WEBHOOK_SECRET?: string;
   API_READ_TOKEN?: string; API_WRITE_TOKEN?: string; API_ADMIN_TOKEN?: string;
@@ -31,6 +32,12 @@ export function settings(env: Env) {
   const destinations = new Map<Category, { chat?: number; topic: number; enabled: boolean }>();
   const internal = ids(env.INTERNAL_TOPIC_IDS);
   const discussion = ids(env.DISCUSSION_TOPIC_IDS);
+  const automaticDestinations = env.AUTO_PUBLISH_DESTINATIONS?.trim();
+  const automatic = automaticDestinations ? new Set(automaticDestinations.split(',').map((item) => item.trim())) : null;
+  if (automatic && [...automatic].some((item) => {
+    const [chat, topic] = item.split(':').map(Number);
+    return !/^-[1-9]\d*:[1-9]\d*$/.test(item) || !Number.isSafeInteger(chat) || !positiveId(topic) || topic === 1;
+  })) throw new Error('Invalid AUTO_PUBLISH_DESTINATIONS');
   for (const [category, configured] of Object.entries(mapping)) {
     const target = typeof configured === 'number' ? { thread_id: configured } :
       configured as { thread_id?: unknown; chat_id?: number; enabled?: boolean } | null;
@@ -46,7 +53,7 @@ export function settings(env: Env) {
   }
   return {
     username: (env.BOT_USERNAME || 'DevYar_bot').replace(/^@/, '').toLowerCase(),
-    chats: ids(env.ALLOWED_CHAT_IDS), admins: ids(env.ADMIN_IDS), destinations, internal,
+    chats: ids(env.ALLOWED_CHAT_IDS), admins: ids(env.ADMIN_IDS), destinations, internal, automatic,
     topicScope: env.TOPIC_SCOPE === 'selected' ? 'selected' as const : 'all' as const,
     allowedTopics: discussion,
     labels: { ...categories, ...JSON.parse(env.CATEGORY_LABELS || '{}') } as Record<Category, string>,
@@ -63,6 +70,8 @@ export function settings(env: Env) {
   };
 }
 export type Settings = ReturnType<typeof settings>;
+export const permitsAutoDestination = (config: Settings, chat: number, topic: number) =>
+  topic > 1 && (!config.automatic || config.automatic.has(`${chat}:${topic}`));
 
 export async function secretMatches(expected: string | undefined, actual: string | null) {
   if (!expected || !actual || actual.length > 1024) return false;

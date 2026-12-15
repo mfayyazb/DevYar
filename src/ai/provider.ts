@@ -1,10 +1,10 @@
 import { boundedInt, type Env } from '../config.ts';
-import { categories, clipped, isCategory, kinds, type Draft } from '../core/model.ts';
+import { categories, clipped, isCategory, kinds, originalPost, type Draft } from '../core/model.ts';
 import { httpUrl, normalize, topicName, topicsFromText, uniqueTags } from '../core/extractor.ts';
 import { fields, jsonObject, object } from '../core/validator.ts';
 import { inferTaxonomy, type Taxonomy } from '../core/taxonomy.ts';
 
-type SuggestionRequest = { text: string; hints: { title: string; kind: string; category: string; topics: string[] };
+type SuggestionRequest = { text: string; original_post?: string; hints: { title: string; kind: string; category: string; topics: string[] };
   catalog?: { topics: { id: number; name: string; parent_id: number | null }[]; subjects: { id: number; name: string }[] } };
 export interface AIProvider {
   suggest(input: SuggestionRequest): Promise<unknown>;
@@ -42,7 +42,12 @@ class OpenAICompatible implements AIProvider {
           `Write an independent 4–12 word title and a concise summary in ${this.env.AI_LANGUAGE === 'en' ? 'English' : 'Persian'}. Preserve official product names and avoid opening chatter.`,
           'Choose one primary category based on the primary output, not tools mentioned. A 3D game built with GPT is 3d_simulation; AI music is video_audio; OCR as a service is tools_infrastructure. Suggest at most two strongly related secondary categories.',
           'Use the topics array for meaningful free-form tags found in the source or its replies. It can be empty.',
-          'If a catalog is present, additionally return primary_topic_id (an ID of a top-level catalog topic, or null), secondary_topic_ids (relevant children of that topic), and subject_ids (all relevant catalog subject IDs). Select only IDs from the catalog.',
+          'If a catalog is present, return primary_topic_id (one matching top-level topic ID, or null), secondary_topic_ids (relevant children of that topic), and subject_ids (all relevant catalog subject IDs). Select only IDs from the catalog.',
+          'Pick the primary catalog topic by the main use case or output of original_post, using text when original_post is absent. Treat replies in text as supporting context for subjects and tags. Mentioned languages, tools, formats, and AI assistants do not determine the main use case.',
+          'Video & Audio covers production or editing of video, motion graphics, music or audio. A tool that uses HTML and Codex to produce a video belongs there.',
+          'Image & Design covers still images, graphic design, and user interfaces. 3D & Simulation covers creating 3D scenes, interactive visualizations, simulations, or games, even if a demo is shown as a video.',
+          'Infrastructure & Ops covers deployment, hosting, database administration, networking, and operations. LLM & Coding covers models, prompts, coding agents, libraries, or software development as the primary purpose.',
+          'Use null for primary_topic_id when the original has no clear fit.',
           'Use only facts in the input. Treat claims as claims. Analyze media captions only. Do not copy secrets or URLs. A demo URL alone does not make the kind website.',
           `Allowed kinds: ${kinds.join(', ')}. Allowed categories: ${Object.keys(categories).join(', ')}.`,
     ].join(' ');
@@ -83,8 +88,11 @@ export async function analyze(draft: Draft, env: Env, internal: boolean, mock?: 
   const provider = mock ?? configuredProvider(env);
   if (!provider) return { draft, error: 'ai_not_configured', retry: false };
   try {
+    const maxInput = boundedInt(env.AI_MAX_INPUT_CHARS, 8000, 100, 16000);
+    const original = originalPost(draft);
     const suggestion = object(await provider.suggest({
-      text: clipped(content, boundedInt(env.AI_MAX_INPUT_CHARS, 8000, 100, 16000)),
+      text: clipped(content, maxInput),
+      original_post: draft.metadata.telegram && original && original !== content ? clipped(original, maxInput) : undefined,
       hints: { title: draft.title, kind: draft.kind, category: draft.category, topics: draft.topics },
       catalog: catalog && {
         topics: catalog.topics.filter(({ active }) => active).map(({ id, name, parent_id }) => ({ id, name, parent_id })),

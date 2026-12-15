@@ -1,5 +1,6 @@
+import { permitsAutoDestination, type Settings } from '../config.ts';
 import { normalize } from './extractor.ts';
-import { positiveId, type Draft, type ResourceMeta } from './model.ts';
+import { originalPost, positiveId, type Draft, type ResourceMeta } from './model.ts';
 import { InputError, optionalString } from './validator.ts';
 
 export type LibraryTopic = {
@@ -14,6 +15,16 @@ export async function taxonomy(db: D1Database): Promise<Taxonomy> {
     db.prepare('SELECT * FROM library_subjects ORDER BY id'),
   ]);
   return { topics: topics.results as LibraryTopic[], subjects: subjects.results as LibrarySubject[] };
+}
+
+export function taxonomyForSource(catalog: Taxonomy, draft: Draft, config: Settings): Taxonomy {
+  const source = draft.metadata.telegram;
+  if (!source) return catalog;
+  const roots = new Set(catalog.topics.filter(({ active, parent_id, chat_id, thread_id }) =>
+    active && parent_id === null && thread_id !== null && permitsAutoDestination(config, chat_id ?? source.chat_id, thread_id))
+    .map(({ id }) => id));
+  return { subjects: catalog.subjects, topics: catalog.topics.filter(({ active, id, parent_id }) =>
+    active && roots.has(parent_id ?? id)) };
 }
 
 export async function libraryTopic(db: D1Database, id: number) {
@@ -92,13 +103,15 @@ export function inferTaxonomy(draft: Draft, catalog: Taxonomy, suggestion: Recor
   const roots = activeTopics.filter(({ parent_id }) => parent_id === null);
   const proposed = activeTopics.find(({ id }) => id === suggestion.primary_topic_id);
   const matches = (name: string) => ` ${evidence} `.includes(` ${normalize(name)} `);
-  const named = activeTopics.find(({ name }) => matches(name));
+  const mainText = normalize(originalPost(draft).replace(/https?:\/\/\S+/giu, ' '));
+  const named = activeTopics.find(({ name }) => ` ${mainText} `.includes(` ${normalize(name)} `));
   const current = metadata.telegram;
   const byThread = current && activeTopics.find(({ chat_id, thread_id }) =>
     current.topic_id > 1 && thread_id === current.topic_id && (chat_id ?? current.chat_id) === current.chat_id);
-  const detected = proposed ?? byThread ?? named;
+  const explicitChoice = Object.hasOwn(suggestion, 'primary_topic_id');
+  const detected = explicitChoice ? proposed : named ?? byThread;
   const primary = metadata.primary_topic_id !== undefined ? metadata.primary_topic_id :
-    roots.find(({ id }) => id === (detected?.parent_id ?? detected?.id))?.id;
+    roots.find(({ id }) => id === (detected?.parent_id ?? detected?.id))?.id ?? (explicitChoice ? null : undefined);
   const children = activeTopics.filter(({ parent_id }) => parent_id !== null && parent_id === primary);
   const proposedChildren = Array.isArray(suggestion.secondary_topic_ids) ? suggestion.secondary_topic_ids : [];
   const secondary = metadata.secondary_topic_ids ?? children.filter(({ id, name }) =>
