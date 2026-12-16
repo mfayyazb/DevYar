@@ -93,7 +93,7 @@ export class Store {
   }
 
   async origins(id: string) {
-    const { results } = await this.db.prepare(`SELECT id,source,external_ref,message_url,channel,published_at,
+    const { results } = await this.db.prepare(`SELECT id,source,external_ref,message_url,original_message_url,channel,published_at,
       captured_at,captured_by,attribution_hint FROM resource_origins WHERE resource_id=? ORDER BY id`).bind(id).all<ResourceOrigin>();
     return results;
   }

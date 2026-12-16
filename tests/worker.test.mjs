@@ -59,14 +59,26 @@ before(async () => {
       json({ title: 'ویرایش', kind: 'template', metadata: { additional_kinds: ['advertisement'] } })).run();
   const beforeKindMigration = await store.resource('legacy');
   await migration('0008_single_resource_kind.sql');
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO resources(id,title,content,source,source_ref,created_at,updated_at,metadata)
+      VALUES ('legacy-links','لینک‌های قدیمی','متن اصلی','telegram',?,1,2,?)`)
+      .bind(`telegram:${chat}:91`, json({ telegram: { chat_id: chat, root_id: 91, topic_id: 10 } })),
+    env.DB.prepare(`INSERT INTO resource_origins(resource_id,source,external_ref,captured_at)
+      VALUES ('legacy-links','telegram',?,1)`).bind(`telegram:${chat}:92`),
+    ...[[91, { id: -1002000000001, username: 'PublicOrigin' }], [92, { id: -1002000000002 }]].map(([id, source]) =>
+      env.DB.prepare('INSERT INTO messages(chat_id,message_id,topic_id,metadata,created_at,updated_at) VALUES(?,?,10,?,1,2)')
+        .bind(chat, id, json({ forward_origin: { type: 'channel', chat: source, message_id: id + 100 } }))),
+  ]);
+  await migration('0009_subjects_and_telegram_message_links.sql');
   legacy = { record: await store.resource('legacy'), settings: await env.DB.prepare('SELECT * FROM app_settings').first(),
     topic: await env.DB.prepare('SELECT thread_id FROM library_topics LIMIT 1').first('thread_id'), origins: await store.origins('legacy'),
+    links: await store.origins('legacy-links'),
     raw: await env.DB.prepare("SELECT kind,metadata,pending_update FROM resources WHERE id='legacy'").first(), beforeKindMigration };
 });
 beforeEach(async (context) => {
   panelTestClient++;
   await env.DB.batch(['DELETE FROM messages', 'DELETE FROM telegram_topics', 'DELETE FROM resources', 'DELETE FROM bot_invites',
-    'DELETE FROM bot_users', 'DELETE FROM library_topics', 'DELETE FROM library_subjects WHERE id>20',
+    'DELETE FROM bot_users', 'DELETE FROM library_topics', 'DELETE FROM library_subjects WHERE id>23',
     "INSERT INTO bot_users(telegram_id,role,created_at,updated_at) VALUES(701,'contributor',1,1)",
     "UPDATE app_settings SET overrides = '{}', revision = 1, updated_at = NULL, service_checks = '{}' WHERE id = 1"].map((sql) => env.DB.prepare(sql)));
   calls = [];
@@ -201,6 +213,11 @@ test('migration preserves an old combined category, tags, pending edit and topic
   assert.equal(legacy.raw.kind, 'skill');
   assert.deepEqual(JSON.parse(legacy.raw.metadata), { advertisement: true });
   assert.deepEqual(JSON.parse(legacy.raw.pending_update), { title: 'ویرایش', kind: 'prompt', metadata: { advertisement: true } });
+  assert.deepEqual(legacy.links.map(({ message_url, original_message_url }) => [message_url, original_message_url]), [
+    ['https://t.me/c/1234567890/10/91', 'https://t.me/PublicOrigin/191'],
+    ['https://t.me/c/1234567890/10/92', 'https://t.me/c/2000000002/192'],
+  ]);
+  assert.equal(legacy.origins[0].original_message_url, null);
 });
 
 test('extracts links, hashtags, captions, Persian and English aliases without AI', () => {
@@ -242,7 +259,7 @@ test('stores WeedsJS and ProcThreeTree demo links separately from their reposito
 test('the bot and the panel can attach distinct origins to one approved resource after confirmation', async () => {
   const posted = now() - 150;
   const firstText = 'ایوانا ابزاری سبک و چندپلتفرمی است.\nhttps://github.com/Iwanian/Iwana-VPN';
-  const profile = (username) => ({ forward_origin: { type: 'channel', chat: { username }, date: posted } });
+  const profile = (username) => ({ forward_origin: { type: 'channel', chat: { username }, message_id: 48, date: posted } });
   const capture = async (id, body, origin) => {
     const root = wire(id, 10, body, origin);
     await message(root);
@@ -264,6 +281,10 @@ test('the bot and the panel can attach distinct origins to one approved resource
   assert.equal((await draftBy(1101)).content, firstText);
   assert.deepEqual((await store.origins(existing.id)).map(({ channel, published_at }) => [channel, published_at]),
     [['@Linuxor', posted], ['@OtherSource', posted]]);
+  assert.deepEqual((await store.origins(existing.id)).map(({ message_url, original_message_url }) => [message_url, original_message_url]), [
+    ['https://t.me/c/1234567890/10/1101', 'https://t.me/Linuxor/48'],
+    ['https://t.me/c/1234567890/10/1111', 'https://t.me/OtherSource/48'],
+  ]);
   await message(reply(1113, wire(1111, 10, firstText)));
   assert.equal((await store.origins(existing.id)).length, 2);
   assert.equal(calls.some(({ method }) => method === 'forwardMessage'), false);
@@ -283,6 +304,30 @@ test('the bot and the panel can attach distinct origins to one approved resource
   const resource = await (await panel(`resources/${saved.id}`, 'GET', undefined, cookie)).json();
   assert.deepEqual(resource.origins.map(({ channel }) => channel), ['@FirstReader', '@SecondReader']);
   assert.ok(resource.origins.every(({ message_url }) => message_url.startsWith('https://t.me/c/')));
+  assert.deepEqual(resource.origins.map(({ original_message_url }) => original_message_url), [
+    'https://t.me/FirstReader/48', 'https://t.me/SecondReader/48',
+  ]);
+});
+
+test('the development subjects appear in Telegram and the panel, and an unavailable source link stays empty', async () => {
+  const cookie = (await panelLogin()).headers.get('set-cookie').split(';')[0];
+  const session = await (await panel('session', 'GET', undefined, cookie)).json();
+  const names = ['بک‌اند', 'فرانت‌اند', 'دیتابیس'];
+  const subjects = session.taxonomy.subjects.filter(({ name }) => names.includes(name));
+  assert.deepEqual(subjects.map(({ name }) => name), names);
+  const source = wire(1161, 10, 'اتصال بکند به frontend با PostgreSQL', {
+    forward_origin: { type: 'chat', sender_chat: { id: -1002000000000, username: 'GroupOrigin' } },
+  });
+  await message(source);
+  await message(reply(1162, source, '@DevYar_bot'));
+  const resource = await draftBy(1161);
+  assert.ok(subjects.every(({ id }) => resource.metadata.subject_ids.includes(id)));
+  await review(resource, 'su2');
+  const options = calls.filter(({ method }) => method === 'editMessageText').at(-1).args.reply_markup.inline_keyboard.flat();
+  assert.ok(names.every((name) => options.some(({ text }) => text === `✓ ${name}`)));
+  const detail = await (await panel(`resources/${resource.id}`, 'GET', undefined, cookie)).json();
+  assert.equal(detail.origins[0].message_url, 'https://t.me/c/1234567890/10/1161');
+  assert.equal(detail.origins[0].original_message_url, null);
 });
 
 test('captures nested replies and branches, excludes adjacent topics, and deduplicates delivery', async () => {
@@ -903,9 +948,9 @@ test('managed topics, curated subjects and tags are independent and only the cha
   const child = await env.DB.prepare('SELECT * FROM library_topics WHERE name=?').bind('رندر').first();
   assert.equal(child.parent_id, primary.id);
   await message(wire(701, 1, '/subjectadd جلوه‌های بصری', { from: member }));
-  const subject = await env.DB.prepare('SELECT * FROM library_subjects WHERE id>20').first();
+  const subject = await env.DB.prepare("SELECT * FROM library_subjects WHERE name='جلوه‌های بصری'").first();
   await message(wire(702, 1, '/subjectadd دستهٔ مهمان', { from: { id: 725, first_name: 'بدون مجوز' } }));
-  assert.equal(await env.DB.prepare('SELECT count(*) AS count FROM library_subjects WHERE id>20').first('count'), 1);
+  assert.equal(await env.DB.prepare('SELECT count(*) AS count FROM library_subjects WHERE id>23').first('count'), 1);
   assert.equal((await panel(`taxonomy/topics/${primary.id}`, 'DELETE', undefined, cookie)).status, 409);
 
   context.mock.method(globalThis, 'fetch', async (_url, init) => {

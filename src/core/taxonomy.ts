@@ -101,6 +101,11 @@ const subjectPatterns: [number, RegExp][] = [
 const initialSubjectNames = ['', 'تصویر', 'پرامپت', 'سه‌بعدی', 'موسیقی', 'کدکس', 'هوش مصنوعی', 'برنامه‌نویسی',
   'طراحی رابط کاربری', 'ویدئو', 'صدا و گفتار', 'بازی‌سازی', 'انیمیشن', 'وب', 'امنیت', 'داده و تحلیل',
   'دستیارهای هوشمند', 'اتوماسیون', 'آموزش', 'زیرساخت', 'علم و فناوری'];
+const developmentSubjectPatterns = new Map<string, RegExp>([
+  ['بکاند', /\b(?:back[ -]?end|server[ -]side)\b|بک[ -]?ا?ند|سمت سرور/u],
+  ['فرانتاند', /\b(?:front[ -]?end|client[ -]side)\b|فرانت[ -]?ا?ند|سمت کاربر/u],
+  ['دیتابیس', /\b(?:data[ -]?base|sql|postgres(?:ql)?|sqlite|mysql|mongodb|cloudflare d1)\b|دیتا[ -]?بیس|پایگاه داده/u],
+]);
 
 export function inferTaxonomy(draft: Draft, catalog: Taxonomy, suggestion: Record<string, unknown> = {}, context = draft.content): ResourceMeta {
   const { metadata } = draft;
@@ -124,7 +129,8 @@ export function inferTaxonomy(draft: Draft, catalog: Taxonomy, suggestion: Recor
   const proposedSubjects = Array.isArray(suggestion.subject_ids) ? suggestion.subject_ids : [];
   const regexSubjects = new Set(subjectPatterns.filter(([, pattern]) => pattern.test(evidence)).map(([id]) => id));
   const subjects = metadata.subject_ids ?? catalog.subjects.filter(({ id, name, active }) =>
-    active && (proposedSubjects.includes(id) || (name === initialSubjectNames[id] && regexSubjects.has(id)) || matches(name)))
+    active && (proposedSubjects.includes(id) || (name === initialSubjectNames[id] && regexSubjects.has(id)) || matches(name) ||
+      developmentSubjectPatterns.get(normalize(name).replace(/[ -]/g, ''))?.test(evidence)))
     .map(({ id }) => id);
   return { ...metadata, primary_topic_id: primary, secondary_topic_ids: secondary.length ? secondary : undefined,
     subject_ids: subjects.length ? subjects : undefined };

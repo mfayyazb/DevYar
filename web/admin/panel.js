@@ -344,9 +344,8 @@ function resourceForm(row) {
     if (row.origins?.length) details.append(make('details', [el('summary', `منشأها (${row.origins.length})`),
       ...row.origins.map((origin) => make('p', [el('bdi', [origin.channel ?? origin.attribution_hint ??
         ({ telegram: 'تلگرام', web: 'پنل وب', api: 'API' })[origin.source], date(origin.published_at ?? origin.captured_at)].join(' · ')),
-      ...(origin.message_url ? [document.createTextNode(' · '), el('a', 'پیام در تلگرام', {
-        href: origin.message_url, target: '_blank', rel: 'noopener noreferrer',
-      })] : [])])),
+      ...[[origin.message_url, 'پیام در گروه'], [origin.original_message_url, 'پیام مبدأ']].flatMap(([href, label]) =>
+        href ? [document.createTextNode(' · '), el('a', label, { href, target: '_blank', rel: 'noopener noreferrer' })] : [])])),
     ]));
     if (row.origin_candidates?.length) details.append(make('fieldset', [el('legend', 'منبع‌های دارای لینک مشترک'),
       el('p', 'با انتخاب یک منبع، منشأ این پیش‌نویس به آن وصل می‌شود.'), ...row.origin_candidates.map(({ id, title }) =>

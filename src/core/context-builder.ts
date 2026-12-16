@@ -2,6 +2,7 @@ import { clipped, resourceCategories, type Attachment, type Category, type Conte
 import { extract, isAdvertisement, linkIdentity } from './extractor.ts';
 import type { Store } from '../db/store.ts';
 import type { Settings } from '../config.ts';
+import { forwardedMessageLink } from '../telegram/links.ts';
 
 type Context = {
   root: number; topic: number; chat: number; complete: boolean;
@@ -101,6 +102,7 @@ export function contextDraft(context: Context, commandId: number, config: Settin
   const channel = origin?.type === 'channel' ? (typeof handle === 'string' && /^[a-z0-9_]{3,32}$/iu.test(handle) ?
     '@' + handle : typeof origin.chat?.title === 'string' ? clipped(origin.chat.title, 160) : null) : null;
   const attribution = !channel && /(?:^|\n)(@[a-z\d_]{3,32}(?:\s*~\s*[a-z\d_@.-]{1,48})?)\s*$/iu.exec(original)?.[1];
+  const protectedContent = Boolean(baseMeta?.protected || accepted.some((row) => row.metadata.protected));
   const draft: Draft = { ...fields, content: original, extras: base?.extras,
     channel: channel ?? base?.channel ?? context.previous?.channel,
     title: base?.title ?? fields.title,
@@ -115,10 +117,11 @@ export function contextDraft(context: Context, commandId: number, config: Settin
       chat_id: context.chat, topic_id: context.topic, root_id: context.root,
       parts: ordered.map(({ part }) => ({ ...part, start: 0, end: part.id === context.root ? original.length : 0 })),
       original_only: true, published_at: origin?.date ?? root?.created_at ?? baseMeta?.published_at,
+      original_message_url: protectedContent ? undefined : forwardedMessageLink(origin) ?? baseMeta?.original_message_url,
       attribution_hint: attribution || baseMeta?.attribution_hint, context_complete: complete, notice_command_id: commandId,
       album_ids: context.albumIds ?? baseMeta?.album_ids,
       explicit_category: Boolean(explicit || category || baseMeta?.explicit_category),
-      protected: Boolean(baseMeta?.protected || accepted.some((row) => row.metadata.protected)),
+      protected: protectedContent,
     } },
   };
   return { draft, contextText: combined };

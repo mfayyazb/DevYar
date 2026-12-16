@@ -27,7 +27,7 @@ export type Kind = typeof kinds[number];
 export type Category = keyof typeof categories;
 export type Link = { url: string; type: typeof linkTypes[number]; label?: string | null; is_primary?: boolean };
 export type ResourceOrigin = { id: number; source: 'telegram' | 'web' | 'api'; external_ref: string;
-  message_url: string | null; channel: string | null; published_at: number | null; captured_at: number;
+  message_url: string | null; original_message_url: string | null; channel: string | null; published_at: number | null; captured_at: number;
   captured_by: string | null; attribution_hint: string | null };
 export type Fields = { title: string; content: string; summary: string | null; kind: Kind; category: Category; topics: string[]; links: Link[] };
 export type Attachment = { type: string; file_id: string; file_unique_id?: string; file_name?: string; mime_type?: string; file_size?: number; message_id?: number };
@@ -66,7 +66,7 @@ export type ResourceMeta = {
   telegram?: { chat_id: number; root_id: number; topic_id: number; context_complete: boolean;
     parts: ContextPart[]; protected?: boolean; notice_command_id?: number; publication?: Publication; album_ids?: number[];
     explicit_category?: boolean; original_only?: true; context_digest?: string;
-    published_at?: number; attribution_hint?: string };
+    published_at?: number; attribution_hint?: string; original_message_url?: string };
 };
 export type Draft = Fields & { metadata: ResourceMeta; source_message_ids: number[]; channel?: string | null;
   extras?: Record<string, unknown> };

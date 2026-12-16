@@ -28,7 +28,7 @@ const tagGuide = 'روی همین پیام Reply بزنید و تگ‌های ت�
 const secondaryGuide = 'تاپیک‌های مرتبط را انتخاب کنید. انتشار در تاپیک اصلی انجام می‌شود.';
 const draftSignature = (draft: Draft) => JSON.stringify([draft.content, draft.category, draft.links, draft.source_message_ids,
   draft.metadata.secondary_categories, draft.metadata.attachments, draft.metadata.telegram?.context_digest,
-  draft.metadata.telegram?.context_complete, draft.metadata.telegram?.protected]);
+  draft.metadata.telegram?.context_complete, draft.metadata.telegram?.protected, draft.metadata.telegram?.original_message_url]);
 
 const buttonFor = (resource: Resource, text: string, action: string) => ({ text, callback_data: code(resource, action) });
 const backButton = (resource: Resource) => [[buttonFor(resource, 'بازگشت', 'v')]];
